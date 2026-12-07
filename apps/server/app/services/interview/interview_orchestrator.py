@@ -1,11 +1,14 @@
 import asyncio
 import json
+import re
+from collections import deque
 from dataclasses import dataclass, replace
+from hashlib import sha256
 
-from app.schemas.interview import InterviewSessionSnapshot, RealtimeProvider, RealtimeSessionBootstrap
+from app.schemas.interview import InterviewSessionSnapshot, OpeningQuestion, RealtimeProvider, RealtimeSessionBootstrap
 from app.services.interview import TRANSCRIPT_GUIDANCE
 from app.services.questions.bank import QuestionMatch, compact
-from app.services.questions.topics import TOPICS
+from app.services.questions.topics import TOPICS, contains_keyword
 from app.services.qwen.dashscope_client import DashScopeClient, ModelError
 
 PROJECT_QUESTION_GUIDANCE = (
@@ -30,15 +33,39 @@ FOCUSES = (
     InterviewFocus("项目复盘", "回到本场提到过的一个未解决的问题，问候选人重做时会采取的一个行动。后续可覆盖尚未问到的岗位能力。"),
 )
 
+PROJECT_OPENERS = (
+    ("实现细节", "能举个例子说说这部分是怎么做的吗？"),
+    ("技术取舍", "决定这部分怎么做时，你最看重什么？"),
+    ("结果核验", "你会怎么判断这项工作达到了预期？"),
+    ("项目与职责", "这部分工作里，哪一步是你亲自完成的？"),
+    ("项目复盘", "如果重做这部分，你会优先改哪一点？"),
+)
+PROJECT_NAME_OPENERS = (
+    ("项目目标", "这个项目主要解决什么问题？"),
+    ("项目与职责", "你在这个项目里亲自完成了哪项工作？"),
+    ("结果核验", "你会用什么标准判断这个项目做成了？"),
+)
+EXPERIENCE_OPENERS = (
+    ("相关经历", "能介绍一项和面试方向相关的经历吗？"),
+    ("能力举例", "能举个例子说说你怎样用一项拿手的技能解决实际问题吗？"),
+    ("问题处理", "遇到一个不熟悉的任务时，你通常从哪一步开始？"),
+)
+
 
 class InterviewOrchestrator:
     def __init__(self, realtime_model: str, realtime_voice: str) -> None:
         self.realtime_model = realtime_model
         self.realtime_voice = realtime_voice
+        self._recent_openings: deque[tuple[frozenset[str], OpeningQuestion]] = deque(maxlen=64)
 
     def focus(self, session: InterviewSessionSnapshot) -> InterviewFocus:
         answered = sum(bool(turn.answer) for turn in session.turns)
-        return FOCUSES[min(answered, len(FOCUSES) - 1)]
+        if not answered:
+            opening = session.opening_question
+            return InterviewFocus(opening.focus, "按本场资料选择开场角度。") if opening else FOCUSES[0]
+        first_focus = session.turns[0].focus
+        followups = [focus for focus in FOCUSES[1:] if focus.name != first_focus]
+        return followups[min(answered - 1, len(followups) - 1)]
 
     def build_realtime_bootstrap(self, session: InterviewSessionSnapshot) -> RealtimeSessionBootstrap:
         return RealtimeSessionBootstrap(
@@ -61,11 +88,74 @@ class InterviewOrchestrator:
         )
 
     def build_opening_prompt(self, session: InterviewSessionSnapshot) -> str:
-        return (
-            "现在开始面试。先说一句很短的问候，然后只问一道问题。"
-            + self.focus(session).instructions
-            + "简历没有项目资料时，请候选人简短介绍一项与岗位相关的经历。"
+        if session.opening_question is None:
+            session.opening_question = self._select_opening(session)
+        opening = session.opening_question
+        return "请用普通话原样朗读下一行的问候和一道题，读完后停下。\n你好。" + opening.context + opening.question
+
+    def _select_opening(self, session: InterviewSessionSnapshot) -> OpeningQuestion:
+        contexts, templates = self._opening_options(session)
+        resume = session.resume_profile
+        job = session.job_profile
+        names = {compact(project.name) for project in resume.projects[:4]} if resume else set()
+        profile = frozenset(names - {""})
+        if not profile:
+            summary_or_role = resume.summary if resume else job.title if job else ""
+            profile = frozenset({compact(summary_or_role)})
+
+        recent_focus: dict[str, int] = {}
+        recent_context: dict[str, int] = {}
+        recent_question: dict[tuple[str, str], int] = {}
+        for position, (previous_profile, previous) in enumerate(self._recent_openings):
+            if not previous_profile.isdisjoint(profile):
+                recent_focus.setdefault(previous.focus, position)
+                recent_context.setdefault(previous.context, position)
+                recent_question.setdefault((previous.focus, previous.context), position)
+
+        # Different session IDs break ties between angles that have the same history.
+        start = int.from_bytes(sha256(session.session_id.encode()).digest()[:4], "big") % len(templates)
+        ordered_templates = templates[start:] + templates[:start]
+        unseen = len(self._recent_openings)
+        focus, question, context = max(
+            ((focus, question, context) for focus, question in ordered_templates for context in contexts),
+            key=lambda item: (
+                recent_focus.get(item[0], unseen),
+                recent_question.get((item[0], item[2]), unseen),
+                recent_context.get(item[2], unseen),
+            ),
         )
+        opening = OpeningQuestion(focus=focus, question=question, context=context)
+        self._recent_openings.appendleft((profile, opening))
+        return opening
+
+    @staticmethod
+    def _opening_options(session: InterviewSessionSnapshot) -> tuple[list[str], tuple[tuple[str, str], ...]]:
+        projects = session.resume_profile.projects[:4] if session.resume_profile else []
+        job_words = session.job_profile.keywords if session.job_profile else []
+        keywords = {word.strip().casefold() for word in job_words if word.strip()}
+        named: list[tuple[int, str]] = []
+        detailed: list[tuple[int, str]] = []
+        for project in projects:
+            name = " ".join(project.name.split())[:80]
+            if not name:
+                continue
+            material = " ".join([name, *project.highlights[:4]]).casefold()
+            relevance = sum(contains_keyword(material, word) for word in keywords)
+            named.append((relevance, f"你简历上写到了「{name}」这个项目。"))
+            for highlight in project.highlights[:4]:
+                detail = re.split(r"[。；;！？!?]", " ".join(highlight.split()), maxsplit=1)[0].strip(" -•：:，,")
+                if len(detail) > 72:
+                    detail = re.split(r"[，,]", detail, maxsplit=1)[0].strip()
+                detail_key = compact(detail)
+                if len(detail) <= 72 and len(detail_key) >= 5 and detail_key not in TOPIC_TERMS:
+                    detailed.append((relevance, f"你在「{name}」的项目介绍里提到「{detail}」。"))
+
+        if not named:
+            return [""], EXPERIENCE_OPENERS
+        choices = sorted(detailed or named, key=lambda item: item[0], reverse=True)
+        relevant = [context for score, context in choices if score > 0]
+        contexts = relevant or [context for _, context in choices]
+        return list(dict.fromkeys(contexts)), PROJECT_OPENERS if detailed else PROJECT_NAME_OPENERS
 
     def build_next_prompt(self, session: InterviewSessionSnapshot, answer: str) -> str:
         return "\n".join([

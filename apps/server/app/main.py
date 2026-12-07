@@ -44,6 +44,10 @@ from app.services.report.report_generator import ReportGenerator
 async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(timeout=40, limits=httpx.Limits(max_keepalive_connections=12)) as http:
         app.state.http = http
+        app.state.interview_orchestrator = InterviewOrchestrator(
+            realtime_model=settings.dashscope_realtime_model,
+            realtime_voice=settings.realtime_voice,
+        )
         app.state.question_bank = QuestionBank(settings.interview_bank_path)
         await asyncio.to_thread(app.state.question_bank.initialize)
         app.state.question_automation = QuestionBankAutomation(
@@ -625,10 +629,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
 
     # 下面开始组装“实时面试房间”所需的核心对象。
     dashscope_client = build_dashscope_client()
-    orchestrator = InterviewOrchestrator(
-        realtime_model=settings.dashscope_realtime_model,
-        realtime_voice=settings.realtime_voice,
-    )
+    orchestrator = app.state.interview_orchestrator
     realtime_adapter = DashScopeRealtimeAdapter(
         api_key=settings.dashscope_api_key,
         realtime_url=settings.realtime_endpoint,

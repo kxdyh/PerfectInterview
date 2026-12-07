@@ -165,6 +165,12 @@ class InterviewTurn(BaseModel):
         return next((item.interviewer for item in reversed(self.exchanges) if item.intent == "probe" and item.interviewer), self.question)
 
 
+class OpeningQuestion(BaseModel):
+    focus: str
+    question: str
+    context: str = ""
+
+
 class InterviewSessionSnapshot(BaseModel):
     """
     整场会话在内存中的快照。
@@ -180,6 +186,7 @@ class InterviewSessionSnapshot(BaseModel):
     job_profile: JobProfile | None = None
     current_turn: InterviewTurn | None = None
     turns: list[InterviewTurn] = Field(default_factory=list)
+    opening_question: OpeningQuestion | None = Field(default=None, exclude=True)
 
     # 防止同一段最终转写被重复触发评分闭环。
     last_processed_transcript: str | None = None
