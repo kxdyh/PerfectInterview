@@ -1,0 +1,90 @@
+import { $, currentSession, list, quotes, request, scoreBars, sessionAPI, status } from "./common.js";
+
+const id = currentSession(true);
+const note = $("report-status");
+
+function showTurns(turns) {
+  const listElement = $("recap");
+  const reviewed = turns.filter((turn) => turn.answer || turn.community_source || turn.exchanges?.some((event) => event.intent === "probe"));
+  listElement.replaceChildren(...reviewed.map((turn) => {
+    const details = document.createElement("details");
+    details.className = "recap-entry";
+    const title = document.createElement("summary");
+    title.textContent = "第 " + turn.turn_index + " 题　" + turn.question;
+    const reply = document.createElement("p");
+    const parts = (turn.exchanges || []).filter((event) => event.intent === "probe");
+    reply.textContent = turn.answer || parts.map(({ candidate }) => candidate).join("\n") || "尚未作答。";
+    details.append(title, reply);
+    if (parts.length && !turn.answer) {
+      const pending = document.createElement("p");
+      pending.className = "quiet";
+      pending.textContent = "本题作答待补充。";
+      details.append(pending);
+    }
+    const source = turn.community_source;
+    if (source?.url) {
+      const attribution = document.createElement("p");
+      attribution.className = "community-source";
+      const link = document.createElement("a");
+      link.href = source.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = source.platform + " · " + source.title;
+      attribution.append("参考面经　", link);
+      details.append(attribution);
+    }
+    if (turn.score_card) {
+      const comment = document.createElement("p");
+      comment.className = "quiet";
+      comment.textContent = turn.score_card.summary;
+      const evidence = document.createElement("div");
+      evidence.className = "evidence";
+      quotes(evidence, turn.score_card.evidence);
+      details.append(comment, evidence);
+    } else if (turn.answer) {
+      const state = document.createElement("p");
+      state.className = "quiet";
+      state.textContent = "本轮暂无评估。";
+      details.append(state);
+    }
+    return details;
+  }));
+  if (reviewed.length) listElement.firstElementChild.open = true;
+  else listElement.textContent = "完成一轮回答后，这里会保留题目和转写。";
+}
+
+async function loadReport() {
+  if (!id) {
+    status(note, "还没有可以复盘的面试。先在首页开始一场练习。");
+    return;
+  }
+  status(note, "正在汇总问答、评分依据和训练建议…");
+  $("retry-report").hidden = true;
+  try {
+    const path = sessionAPI(id);
+    const initial = await request(path);
+    $("report-role").textContent = initial.job_profile?.title || "模拟面试";
+    const data = await request(path + "/report");
+    const session = await request(path);
+    $("overall-score").textContent = data.overall_score ?? "—";
+    $("report-count").textContent = "已回答 " + data.answered_count + " 题，其中 " + data.assessed_count + " 题已完成评估。";
+    scoreBars($("report-scores"), data.score_breakdown);
+    list($("training-plan"), data.next_training_plan, "完成面试后查看训练建议。");
+    list($("strengths"), data.strengths, "暂无可引用的优势。");
+    list($("weaknesses"), [...new Set([...(data.weaknesses || []), ...(data.follow_up_suggestions || [])])], "暂无需要复练的记录。");
+    $("report-example").textContent = data.improved_answer_example || "";
+    $("example-section").hidden = !data.improved_answer_example;
+    showTurns(session.turns || []);
+    $("report-content").hidden = false;
+    status(note);
+    if (data.assessed_count < data.answered_count) {
+      $("retry-report").hidden = false;
+    }
+  } catch (error) {
+    status(note, error.message, "error");
+    $("retry-report").hidden = false;
+  }
+}
+
+$("retry-report").addEventListener("click", loadReport);
+loadReport();

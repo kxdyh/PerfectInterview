@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>面试室 | PerfectInterview</title>
+  <link rel="stylesheet" href="./assets/studio.css">
+  <script type="module" src="./assets/room.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="PerfectInterview 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>PerfectInterview
+      </a>
+      <nav class="main-nav" aria-label="工作台">
+        <a href="./">准备面试</a>
+        <a href="./questions.html">面经题库</a>
+        <a href="./collection.html">面经采集</a>
+        <a href="./report.html" id="report-link">最近复盘</a>
+      </nav>
+      <span class="service-status" id="connection"><i></i><span>等待连接</span></span>
+    </div>
+  </header>
+  <main class="container">
+    <div class="page-head">
+      <div><h1 id="room-title">模拟面试</h1><p id="room-description">连接面试官后开始语音问答。</p></div>
+      <button class="button secondary" id="finish" type="button" disabled>结束并复盘</button>
+    </div>
+    <div class="room-grid">
+      <div class="room-main">
+        <section class="live-stage" aria-labelledby="live-label">
+          <div class="stage-top">
+            <div class="stage-person"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong id="live-label">AI 面试官</strong><span id="focus-label">等待开场</span></div></div>
+            <span class="stage-state" id="stage-state"><i></i><span>未连接</span></span>
+          </div>
+          <div class="stage-center">
+            <div class="waveform" data-wave="room" aria-hidden="true"></div>
+            <p id="live-question">连接面试房间后，第一道题会通过语音播出。</p>
+          </div>
+          <div class="stage-bottom">
+            <div class="room-controls">
+              <button class="button light" id="connect" type="button" disabled>连接房间</button>
+              <button class="button light" id="mic" type="button" hidden>开始回答</button>
+              <button class="button outline" id="interrupt" type="button" disabled>打断播报</button>
+            </div>
+            <label class="checkbox"><input type="checkbox" id="auto-submit" checked>停顿后自动提交</label>
+          </div>
+        </section>
+        <p class="room-status field-status" id="room-status" role="status"></p>
+        <section class="panel transcript-panel" aria-labelledby="transcript-title">
+          <div class="panel-title"><h2 id="transcript-title">面试记录</h2><span id="turn-count">0 轮</span></div>
+          <div class="transcript" id="transcript">
+            <p class="quiet" id="transcript-empty">问答会在这里实时记录。</p>
+          </div>
+        </section>
+      </div>
+      <aside class="panel assessment" aria-labelledby="assessment-title">
+        <div class="panel-title"><h2 id="assessment-title">本轮评估</h2><span id="score-turn"></span></div>
+        <p id="assessment-status" class="quiet" role="status">回答后会生成评估和建议。</p>
+        <div id="assessment-results" hidden>
+          <div id="score-summary"></div>
+          <div class="score-list" id="scores"></div>
+          <div class="audio-metrics" id="audio-metrics" hidden></div>
+          <h3 id="evidence-title">回答依据</h3>
+          <div class="evidence" id="evidence" aria-labelledby="evidence-title"></div>
+          <h3 id="tips-title">下次可以这样答</h3>
+          <ul class="detail-list" id="tips" aria-labelledby="tips-title"></ul>
+        </div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

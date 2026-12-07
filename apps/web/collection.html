@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>面经采集 | PerfectInterview</title>
+  <link rel="stylesheet" href="./assets/studio.css">
+  <script type="module" src="./assets/bank.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="PerfectInterview 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>PerfectInterview
+      </a>
+      <nav class="main-nav" aria-label="工作台">
+        <a href="./">准备面试</a>
+        <a href="./questions.html">面经题库</a>
+        <a href="./collection.html" aria-current="page">面经采集</a>
+        <a href="./report.html">最近复盘</a>
+      </nav>
+    </div>
+  </header>
+  <main class="container">
+    <header class="page-head">
+      <div><h1>面经采集</h1><p>按标签持续采集近 365 天的公开面经和技术讨论。</p></div>
+    </header>
+    <div class="bank-layout">
+      <section class="panel form-panel" aria-labelledby="collection-title">
+        <div class="section-heading"><div><h2 id="collection-title">采集范围</h2><p>清空标签可采集全部领域。</p></div></div>
+        <div class="tag-editor">
+          <label class="field" for="community-tag"><span>新增采集标签</span><input id="community-tag" maxlength="48" placeholder="输入岗位方向或技术关键词" autocomplete="off"></label>
+          <button class="button secondary" id="add-community-tag" type="button">添加标签</button>
+        </div>
+        <div class="tag-list editable-tags" id="community-tags" aria-label="当前采集标签"></div>
+        <div class="tag-suggestions" id="community-suggestions" aria-label="常用标签"></div>
+        <p class="field-status" id="community-status" role="status" hidden></p>
+        <div class="collection-schedule" aria-labelledby="collection-schedule-title">
+          <h2 id="collection-schedule-title">采集计划</h2>
+          <div class="automation-bar">
+            <label class="checkbox light-checkbox"><input id="auto-sync-enabled" type="checkbox"><span>服务运行时每日自动采集</span></label>
+            <label class="time-field" for="sync-time">时间<input id="sync-time" type="time" value="08:30"></label>
+            <button class="button primary" id="sync-bank-now" type="button">立即采集</button>
+          </div>
+          <p class="field-status" id="automation-status" role="status">正在加载采集设置…</p>
+        </div>
+      </section>
+      <aside class="panel report-panel" aria-labelledby="bank-title">
+        <h2 id="bank-title">采集结果</h2>
+        <dl class="session-summary bank-summary">
+          <div><dt>已收录题目</dt><dd id="bank-count">—</dd></div>
+          <div><dt>来源页面</dt><dd id="bank-posts">—</dd></div>
+          <div><dt>最近同步</dt><dd id="bank-updated">—</dd></div>
+        </dl>
+        <ul id="bank-platforms" class="detail-list" aria-label="题目来源"></ul>
+        <a href="./questions.html" class="button secondary collection-bank-link">查看已收录题目</a>
+      </aside>
+    </div>
+    <section class="panel form-panel collection-coverage" aria-labelledby="coverage-title">
+      <div class="section-heading"><div><h2 id="coverage-title">站点覆盖</h2><p id="coverage-summary">首次采集后显示各站的读取、入库和待处理数量。</p></div></div>
+      <ul id="collection-sources" class="source-coverage"></ul>
+    </section>
+  </main>
+</body>
+</html>

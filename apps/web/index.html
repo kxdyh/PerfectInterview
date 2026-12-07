@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>准备面试 | PerfectInterview</title>
+  <link rel="stylesheet" href="./assets/studio.css">
+  <script type="module" src="./assets/setup.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="PerfectInterview 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>PerfectInterview
+      </a>
+      <nav class="main-nav" aria-label="工作台">
+        <a href="./" aria-current="page">准备面试</a>
+        <a href="./questions.html">面经题库</a>
+        <a href="./collection.html">面经采集</a>
+        <a href="./report.html">最近复盘</a>
+      </nav>
+      <span class="service-status" id="service-status"><i></i>正在检查服务</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <h1 id="page-title">上传简历，开始面试</h1>
+        <p>AI 面试官会结合简历里的项目和技术栈进行语音问答。</p>
+      </div>
+      <div class="hero-visual" aria-hidden="true"><div class="waveform" data-wave="hero"></div></div>
+    </section>
+
+    <form class="setup-grid" id="setup-form">
+      <div class="setup-main">
+        <section class="panel form-panel" aria-labelledby="resume-title">
+          <div class="section-heading">
+            <div><h2 id="resume-title">上传简历</h2></div>
+          </div>
+          <div class="dropzone" id="dropzone">
+            <span class="upload-symbol" aria-hidden="true">↑</span>
+            <div class="dropzone-text">
+              <strong id="file-name">拖入简历文件</strong>
+              <span>PDF、DOCX、DOC、常见图片或纯文本，最大 20 MB</span>
+            </div>
+            <label class="button secondary file-picker">选择文件
+              <input id="resume-file" type="file" accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.jpe,.webp,.heic,.heif,.avif,.bmp,.gif,.tif,.tiff,.txt,.md,.csv,.json">
+            </label>
+          </div>
+          <p class="field-status" id="resume-status" role="status" hidden></p>
+          <div class="project-preview" id="project-preview" hidden></div>
+          <details class="extracted-text" id="resume-preview" hidden>
+            <summary>核对识别原文</summary>
+            <pre id="resume-text"></pre>
+          </details>
+        </section>
+
+        <details class="panel form-panel optional-setup">
+          <summary>指定目标岗位 <span>可选</span></summary>
+          <div class="fields-row">
+            <label class="field" for="target-role">
+              <span>岗位名称</span>
+              <input id="target-role" maxlength="60" autocomplete="off" placeholder="例如：后端开发工程师">
+            </label>
+            <label class="field" for="seniority">
+              <span>岗位级别</span>
+              <select id="seniority">
+                <option value="" selected>按简历判断</option>
+                <option value="intern">实习</option>
+                <option value="junior">初级</option>
+                <option value="middle">中级</option>
+                <option value="senior">高级</option>
+              </select>
+            </label>
+          </div>
+          <label class="field" for="job-description">
+            <span>岗位说明</span>
+            <textarea id="job-description" rows="4" maxlength="6000" placeholder="粘贴招聘信息里的职责、技术栈或面试重点。"></textarea>
+          </label>
+          <div class="inline-actions">
+            <button class="button secondary" id="analyze-job" type="button">提取岗位要点</button>
+            <p id="job-status" class="field-status" role="status" hidden></p>
+          </div>
+          <div class="tag-list" id="job-tags" hidden></div>
+        </details>
+      </div>
+
+      <aside class="panel setup-sidebar" aria-labelledby="summary-title">
+        <h2 id="summary-title">本场面试</h2>
+        <dl class="session-summary">
+          <div><dt>面试方向</dt><dd id="summary-role">从简历识别</dd></div>
+          <div><dt>简历</dt><dd id="summary-resume">待上传</dd></div>
+          <div><dt>面试方式</dt><dd>实时语音问答</dd></div>
+        </dl>
+        <div class="sidebar-action">
+          <button class="button primary wide" id="start-interview" type="submit" disabled>开始面试</button>
+          <p id="setup-status" class="field-status" role="status" hidden></p>
+        </div>
+      </aside>
+    </form>
+  </main>
+</body>
+</html>

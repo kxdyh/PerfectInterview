@@ -1,0 +1,21 @@
+name: perfectinterview
+
+services:
+  app:
+    build: .
+    init: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: "3001"
+      INTERVIEW_BANK_PATH: /app/data/interview-bank.sqlite3
+      TZ: "${PERFECTINTERVIEW_TIMEZONE:-Asia/Singapore}"
+    ports:
+      - "127.0.0.1:${PERFECTINTERVIEW_DOCKER_PORT:-3003}:3001"
+    volumes:
+      - interview-data:/app/data
+
+volumes:
+  interview-data:
