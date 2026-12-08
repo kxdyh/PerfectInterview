@@ -22,6 +22,7 @@ export interface ResumeProfile {
   resumeId: string;
   summary: string;
   strengths: string[];
+  technicalStack?: string[] | null;
   projects: Array<{
     name: string;
     highlights: string[];
@@ -34,6 +35,7 @@ export interface JobProfile {
   seniority: "intern" | "junior" | "middle" | "senior";
   keywords: string[];
   focusAreas: string[];
+  technicalStack?: string[] | null;
 }
 
 export interface TranscriptSegment {
@@ -76,6 +78,7 @@ export interface CommunityQuestionSource {
 }
 
 export type ConversationIntent = "greeting" | "audio_check" | "think" | "repeat" | "clarify" | "unclear" | "probe";
+export type QuestionStage = "technical" | "project";
 
 export interface InterviewExchange {
   intent: ConversationIntent;
@@ -87,6 +90,7 @@ export interface InterviewTurn {
   turnId: string;
   turnIndex: number;
   question: string;
+  stage?: QuestionStage;
   answer?: string;
   followUpReason?: string;
   focus?: string | null;
@@ -103,6 +107,7 @@ export interface InterviewSessionSnapshot {
   jobProfile?: JobProfile;
   currentTurn?: InterviewTurn;
   turns: InterviewTurn[];
+  introduction?: { prompt: string; answer?: string | null; skipped?: boolean } | null;
 }
 
 export type ClientRealtimeEvent =
@@ -126,6 +131,10 @@ export type ClientRealtimeEvent =
       type: "answer.commit";
       sessionId: string;
       turnId: string;
+    }
+  | {
+      type: "introduction.skip";
+      sessionId: string;
     }
   | {
       type: "assistant.interrupt";
@@ -158,6 +167,10 @@ export type ServerRealtimeEvent =
       model: string;
       supportsImages: boolean;
       phase: RoomPhase;
+      introductionPending: boolean;
+      introductionAnswer?: string;
+      introductionSkipped?: boolean;
+      stage: "introduction" | QuestionStage;
     }
   | {
       type: "transcript.partial";
@@ -168,9 +181,20 @@ export type ServerRealtimeEvent =
   | {
       type: "transcript.final";
       sessionId: string;
-      turnId: string;
+      turnId?: string;
       text: string;
       intent?: ConversationIntent | null;
+      stage?: "introduction";
+      failed?: boolean;
+    }
+  | {
+      type: "interviewer.introduction";
+      sessionId: string;
+      text: string;
+    }
+  | {
+      type: "introduction.skipped";
+      sessionId: string;
     }
   | {
       type: "interviewer.replied";
@@ -185,6 +209,8 @@ export type ServerRealtimeEvent =
       turnId: string;
       text: string;
       turnIndex: number;
+      stage: QuestionStage;
+      technicalSkipped?: boolean;
       activeQuestion?: string;
       focus?: string | null;
       followUpReason?: string;
@@ -228,7 +254,7 @@ export type ServerRealtimeEvent =
       type: "assistant.response.created";
       sessionId: string;
       turnId: string;
-      purpose?: "question" | "exchange";
+      purpose?: "introduction" | "question" | "exchange";
     }
   | {
       type: "assistant.audio.delta";

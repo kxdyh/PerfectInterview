@@ -6,7 +6,17 @@ const stage = document.querySelector(".live-stage");
 const mic = $("mic");
 const connect = $("connect");
 const finish = $("finish");
+const skipIntroduction = $("skip-introduction");
+const introductionStage = $("introduction-stage");
+const autoSubmit = $("auto-submit");
 const transcript = $("transcript");
+const stageItems = document.querySelectorAll("[data-interview-stage]");
+const stageLabels = { introduction: "自我介绍", technical: "技术面试", project: "项目追问" };
+const stageDescriptions = {
+  introduction: "请用 1–2 分钟做自我介绍。",
+  technical: "回答与简历或岗位说明相关的技术基础题。",
+  project: "结合项目经历说明你的做法、取舍和验证过程。",
+};
 const entries = new Map();
 const phases = {
   idle: "未连接", connecting: "连接中", listening: "等你回答",
@@ -30,6 +40,8 @@ let questionReady = false;
 let finished = false;
 let finishing = false;
 let ready = false;
+let introducing = true;
+let skippingIntroduction = false;
 let questionCount = 0;
 let draftQuestion = "";
 let draftReply;
@@ -51,6 +63,7 @@ function renderState() {
   stageState.lastElementChild.textContent = recording ? "正在录音"
     : playing ? phases.speaking
     : waitingTranscript ? phases.transcribing
+    : phase === "listening" && introducing ? "等你介绍"
     : phases[phase] || phases.idle;
   stageState.dataset.live = String(recording || playing);
   stage.dataset.voice = recording ? "user" : playing ? "ai" : "idle";
@@ -61,9 +74,12 @@ function renderState() {
   connect.disabled = !ready || phase === "connecting";
   connect.textContent = phase === "connecting" ? "连接中…" : "连接房间";
   mic.hidden = !connected || finished;
-  mic.disabled = startingMic || flushing || waitingTranscript || awaitingQuestion || (!recording && !questionReady);
-  mic.textContent = recording ? "结束回答" : startingMic ? "正在打开麦克风…" : sameQuestion ? "继续回答" : "开始回答";
-  $("interrupt").disabled = !connected || (!playing && phase !== "speaking");
+  mic.disabled = startingMic || flushing || waitingTranscript || awaitingQuestion || skippingIntroduction || (!recording && !questionReady);
+  const action = introducing ? "介绍" : "回答";
+  mic.textContent = recording ? "结束" + action : startingMic ? "正在打开麦克风…" : (sameQuestion ? "继续" : "开始") + action;
+  skipIntroduction.hidden = !connected || finished || !introducing;
+  skipIntroduction.disabled = startingMic || flushing || waitingTranscript || skippingIntroduction || finishing;
+  $("interrupt").disabled = !connected || skippingIntroduction || (!playing && phase !== "speaking");
   finish.disabled = !ready || finished || finishing || recording || startingMic || flushing || waitingTranscript;
 }
 
@@ -84,10 +100,40 @@ function newEntry(role, label, text) {
   return content;
 }
 
-function showQuestion(turnId, index, focus, text) {
+function setInterviewStage(step) {
+  introducing = step === "introduction";
+  autoSubmit.closest("label").hidden = introducing;
+  $("room-description").textContent = stageDescriptions[step];
+  for (const item of stageItems) {
+    if (item.dataset.interviewStage === step) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+  }
+  if (!introducing && !questionCount) {
+    $("focus-label").textContent = "等待首题";
+    $("live-question").textContent = "面试官正在准备第一道题。";
+  }
+}
+
+function showIntroduction(prompt) {
+  if (!entries.has("introduction")) entries.set("introduction", newEntry("interviewer", "面试官 · 开场", prompt));
+  if (introducing) {
+    $("focus-label").textContent = "自我介绍";
+    $("live-question").textContent = prompt;
+  }
+}
+
+function showIntroductionAnswer(text) {
+  const entry = entries.get("introduction-answer") || pendingEntry || newEntry("candidate", "你的自我介绍", "");
+  entry.textContent = text;
+  entries.set("introduction-answer", entry);
+  scrollTranscript();
+}
+
+function showQuestion(turnId, index, focus, text, step = "project") {
+  setInterviewStage(step);
   const key = turnId || "question-" + index;
   if (entries.has(key)) entries.get(key).textContent = text;
-  else entries.set(key, newEntry("interviewer", "面试官 · 第 " + index + " 题", text));
+  else entries.set(key, newEntry("interviewer", stageLabels[step] + " · 第 " + index + " 题", text));
   questionCount = Math.max(questionCount, index);
   $("turn-count").textContent = questionCount + " 轮";
   $("focus-label").textContent = focus || "当前问题";
@@ -123,13 +169,16 @@ function interrupt(reason = "manual_stop") {
   muted = true;
   audio.stopPlayback();
   send({ type: "assistant.interrupt", reason });
-  status($("room-status"), "已停播，可以继续回答。", "success");
+  status($("room-status"), introducing ? "已停播，可以开始介绍。" : "已停播，可以继续回答。", "success");
 }
 
 function onFrame(pcm, level) {
   if (!recording && !flushing) return;
   if (socket?.bufferedAmount > 1_000_000) {
-    if (recording) finishAnswer(false);
+    if (introducing) {
+      status($("room-status"), "录音上传中断，请重新连接房间后再介绍。", "error");
+      socket.close();
+    } else if (recording) finishAnswer(false);
     return;
   }
   send({ type: "audio.chunk", payloadBase64: pcmBase64(pcm) });
@@ -145,7 +194,7 @@ function onFrame(pcm, level) {
     quietMs += frameMs;
     overlapMs = 0;
   }
-  if ($("auto-submit").checked && voicedMs >= 360 && quietMs >= 1600) finishAnswer(true);
+  if (!introducing && autoSubmit.checked && voicedMs >= 360 && quietMs >= 1600) finishAnswer(true);
 }
 
 async function startAnswer() {
@@ -157,11 +206,11 @@ async function startAnswer() {
       voicedMs = 0;
       overlapMs = 0;
       recording = true;
-      status($("room-status"), "正在收音，说完点击「结束回答」。");
+      status($("room-status"), introducing ? "正在收音，说完点击「结束介绍」。" : "正在收音，说完点击「结束回答」。");
     }
   } catch (error) {
     const message = error.name === "NotAllowedError"
-      ? "请允许网页使用麦克风，然后再次点击「开始回答」。"
+      ? "请允许网页使用麦克风，然后重试。"
       : error.name === "NotFoundError" ? "未找到麦克风，请连接设备后重试。" : error.message;
     status($("room-status"), message, "error");
   } finally {
@@ -181,11 +230,33 @@ async function finishAnswer(automatic) {
     waitingTranscript = true;
     awaitingQuestion = true;
     questionReady = false;
-    status($("room-status"), automatic ? "检测到停顿，回答已提交。" : "回答已提交，正在转写。");
+    const message = introducing ? "介绍已提交，正在转写。" : "回答已提交，正在转写。";
+    status($("room-status"), automatic ? "检测到停顿，回答已提交。" : message);
   } finally {
     flushing = false;
     renderState();
   }
+}
+
+function receiveIntroductionAnswer(event) {
+  if (event.text && !event.intent && !event.failed) {
+    showIntroductionAnswer(event.text);
+    setInterviewStage("technical");
+    status($("room-status"), "自我介绍已提交。", "success");
+  } else {
+    pendingEntry?.closest("article").remove();
+    phase = "listening";
+    awaitingQuestion = false;
+    questionReady = true;
+    sameQuestion = true;
+    if (!event.text || event.intent === "unclear") {
+      status($("room-status"), "没有识别到自我介绍，请再说一次。", "error");
+    } else {
+      const message = event.intent === "audio_check" ? "可以听到你的声音，准备好后请继续介绍。" : "准备好后，点击「继续介绍」。";
+      status($("room-status"), message);
+    }
+  }
+  pendingEntry = null;
 }
 
 
@@ -194,13 +265,16 @@ function receive(event) {
     case "session.connected":
       connected = true;
       phase = "listening";
-      $("room-description").textContent = "按面试官的问题回答，本轮评估会在回答后显示。";
-      status($("room-status"), "已连接，正在等待面试官开场。", "success");
+      setInterviewStage(event.stage || (event.introductionPending ? "introduction" : "technical"));
+      if (event.introductionAnswer) showIntroductionAnswer(event.introductionAnswer);
+      if (event.introductionSkipped) introductionStage.textContent = "自我介绍（已跳过）";
+      status($("room-status"), introducing ? "已连接，正在等待面试官开场。" : "已连接，正在等待面试官提问。", "success");
       break;
     case "room.phase.changed":
       phase = event.phase;
       break;
     case "assistant.response.created":
+      if (event.purpose === "introduction" && (!introducing || skippingIntroduction)) break;
       muted = false;
       draftQuestion = "";
       draftReply = null;
@@ -222,12 +296,32 @@ function receive(event) {
     case "assistant.audio.delta":
       if (!muted) audio.play(event.deltaBase64);
       break;
+    case "interviewer.introduction":
+      if (skippingIntroduction) break;
+      showIntroduction(event.text);
+      questionReady = true;
+      awaitingQuestion = false;
+      status($("room-status"), "准备好后点击「开始介绍」，说完点击「结束介绍」。");
+      break;
+    case "introduction.skipped":
+      skippingIntroduction = false;
+      questionReady = false;
+      awaitingQuestion = true;
+      sameQuestion = false;
+      phase = "thinking";
+      introductionStage.textContent = "自我介绍（已跳过）";
+      setInterviewStage("technical");
+      status($("room-status"), "已跳过自我介绍，面试官正在准备第一道题。");
+      break;
     case "interviewer.question":
-      showQuestion(event.turnId, event.turnIndex || questionCount + 1, event.focus, event.text);
+      showQuestion(event.turnId, event.turnIndex || questionCount + 1, event.focus, event.text, event.stage);
       sameQuestion = Boolean(event.activeQuestion && event.activeQuestion !== event.text);
       if (sameQuestion) $("live-question").textContent = event.activeQuestion;
       if (event.communitySource) {
-        status($("room-status"), "本题参考公开面经，结合了你的简历项目。", "success");
+        const message = event.stage === "technical" ? "本题来自技术八股题库。" : "本题参考公开面经，结合了你的简历项目。";
+        status($("room-status"), message, "success");
+      } else if (event.technicalSkipped) {
+        status($("room-status"), "简历和岗位说明里的技术栈待确认，本场进入项目追问。");
       }
       questionReady = true;
       awaitingQuestion = false;
@@ -250,12 +344,17 @@ function receive(event) {
         ? "准备好后，点击「继续回答」补充这个细节。" : "原题待回答，准备好后点击「继续回答」。", "success");
       break;
     case "transcript.partial":
-      if (!pendingEntry) pendingEntry = newEntry("candidate", "你", "");
+      if (skippingIntroduction) break;
+      if (!pendingEntry) pendingEntry = newEntry("candidate", introducing ? "你的自我介绍" : "你", "");
       pendingEntry.textContent = event.text;
       scrollTranscript();
       break;
     case "transcript.final":
       waitingTranscript = false;
+      if (event.stage === "introduction") {
+        receiveIntroductionAnswer(event);
+        break;
+      }
       if (!event.text) {
         if (pendingEntry) pendingEntry.closest("article").remove();
         if (event.intent === "unclear") {
@@ -307,7 +406,7 @@ function receive(event) {
       waitingTranscript = false;
       awaitingQuestion = false;
       replying = false;
-      questionReady = questionCount > 0;
+      questionReady = introducing ? entries.has("introduction") : questionCount > 0;
       status($("room-status"), event.message, "error");
       break;
   }
@@ -317,6 +416,7 @@ function receive(event) {
 async function connectRoom(autoStart = false) {
   if (!sessionId || socket || finished || phase === "connecting") return;
   phase = "connecting";
+  questionReady = false;
   renderState();
   status($("room-status"), "正在连接面试官…");
   try {
@@ -347,6 +447,9 @@ async function connectRoom(autoStart = false) {
       phase = "idle";
       waitingTranscript = false;
       awaitingQuestion = false;
+      skippingIntroduction = false;
+      pendingEntry?.closest("article").remove();
+      pendingEntry = null;
       audio.stopCapture();
       audio.stopPlayback();
       if (!finishing && !finished && $("room-status").dataset.state !== "error") {
@@ -364,6 +467,18 @@ async function connectRoom(autoStart = false) {
 connect.addEventListener("click", () => connectRoom());
 
 mic.addEventListener("click", () => recording ? finishAnswer(false) : startAnswer());
+skipIntroduction.addEventListener("click", () => {
+  if (!introducing || !send({ type: "introduction.skip" })) return;
+  skippingIntroduction = true;
+  muted = true;
+  recording = false;
+  audio.stopCapture();
+  audio.stopPlayback();
+  pendingEntry?.closest("article").remove();
+  pendingEntry = null;
+  status($("room-status"), "正在跳过自我介绍…");
+  renderState();
+});
 $("interrupt").addEventListener("click", () => interrupt());
 finish.addEventListener("click", async () => {
   finishing = true;
@@ -398,8 +513,17 @@ async function initialize() {
     ready = true;
     finished = session.status === "finished";
     $("room-title").textContent = session.job_profile?.title || "模拟面试";
+    const introduction = session.introduction;
+    const introductionComplete = introduction?.answer || introduction?.skipped;
+    setInterviewStage(session.turns.length ? session.turns[0].stage || "project"
+      : introductionComplete ? "technical" : "introduction");
+    if (introduction?.skipped) introductionStage.textContent = "自我介绍（已跳过）";
+    else if (introduction) {
+      showIntroduction(introduction.prompt);
+      if (introduction.answer) showIntroductionAnswer(introduction.answer);
+    }
     for (const turn of session.turns) {
-      showQuestion(turn.turn_id, turn.turn_index, turn.focus, turn.question);
+      showQuestion(turn.turn_id, turn.turn_index, turn.focus, turn.question, turn.stage);
       for (const exchange of turn.exchanges || []) {
         const probe = exchange.intent === "probe";
         if (exchange.candidate) newEntry(probe ? "candidate-probe" : "candidate-exchange", exchangeLabels[exchange.intent] || "你 · 交流", exchange.candidate);

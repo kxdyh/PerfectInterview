@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>面经题库 | PerfectInterview</title>
+  <title>面试题库 | PerfectInterview</title>
   <link rel="stylesheet" href="./assets/studio.css">
   <script type="module" src="./assets/bank.js"></script>
   <script type="module" src="./assets/questions.js"></script>
@@ -16,21 +16,24 @@
       </a>
       <nav class="main-nav" aria-label="工作台">
         <a href="./">准备面试</a>
-        <a href="./questions.html" aria-current="page">面经题库</a>
-        <a href="./collection.html">面经采集</a>
+        <a href="./questions.html" aria-current="page">面试题库</a>
+        <a href="./collection.html">题库采集</a>
         <a href="./report.html">最近复盘</a>
       </nav>
     </div>
   </header>
   <main class="container">
     <header class="page-head">
-      <div><h1>社区面经题库</h1><p>从公开面经提炼问题，面试时按话题和难度匹配。</p></div>
+      <div><h1>面试题库</h1><p>浏览技术八股和社区面经的题目及原文来源。</p></div>
     </header>
     <div class="bank-layout">
       <section class="panel form-panel" aria-labelledby="question-list-title">
         <h2 id="question-list-title" tabindex="-1">已收录题目</h2>
         <form class="bank-filters" id="question-filters" aria-label="筛选题目">
           <label class="field bank-keyword"><span>搜索题目</span><input id="question-search" type="search" maxlength="100" placeholder="搜索题干、考点或来源" autocomplete="off"></label>
+          <label class="field"><span>题型</span><select id="question-category">
+            <option value="">全部题型</option><option value="technical">技术八股</option><option value="interview">面经</option>
+          </select></label>
           <label class="field"><span>领域</span><select id="question-domain"><option value="">全部领域</option>
             <option value="backend">后端</option><option value="frontend">前端</option><option value="ai">AI</option><option value="cpp">C++</option>
             <option value="data">数据</option><option value="infra">基础架构</option><option value="testing">测试</option>
@@ -47,7 +50,7 @@
         <ul class="bank-questions" id="question-list" aria-label="题目列表"></ul>
         <div class="bank-empty quiet" id="question-empty" hidden>
           <p id="question-empty-message"></p>
-          <a id="go-to-collection" class="bank-source" href="./collection.html" hidden>前往面经采集</a>
+          <a id="go-to-collection" class="bank-source" href="./collection.html" hidden>前往题库采集</a>
         </div>
         <button class="button secondary" id="retry-questions" type="button" hidden>重新加载</button>
         <nav class="bank-pagination" id="question-pagination" aria-label="题目分页" hidden>
@@ -60,6 +63,8 @@
         <h2 id="bank-title">题库概况</h2>
         <dl class="session-summary bank-summary">
           <div><dt>练习题</dt><dd id="bank-count">—</dd></div>
+          <div><dt>面经</dt><dd id="bank-interview-count">—</dd></div>
+          <div><dt>技术八股</dt><dd id="bank-technical-count">—</dd></div>
           <div><dt>来源页面</dt><dd id="bank-posts">—</dd></div>
           <div><dt>最近同步</dt><dd id="bank-updated">—</dd></div>
         </dl>

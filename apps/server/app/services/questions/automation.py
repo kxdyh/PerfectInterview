@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app.services.questions.bank import QuestionBank
+from app.services.questions.bank import QuestionBank, QuestionCategory
 
 
 class QuestionBankAutomation:
@@ -43,12 +43,12 @@ class QuestionBankAutomation:
             "lastRun": self._last_result,
         }
 
-    def trigger(self) -> dict[str, Any]:
+    def trigger(self, category: QuestionCategory | None = None) -> dict[str, Any]:
         if self._run_task is None or self._run_task.done():
-            self._run_task = asyncio.create_task(self._run_once())
+            self._run_task = asyncio.create_task(self._run_once(category))
         return self.status()
 
-    async def _run_once(self) -> None:
+    async def _run_once(self, category: QuestionCategory | None) -> None:
         process = None
         try:
             environment = {**os.environ, "PYTHONUTF8": "1"}
@@ -56,6 +56,7 @@ class QuestionBankAutomation:
                 sys.executable,
                 str(self.script),
                 "--archive",
+                "--category", category or "all",
                 cwd=str(self.project_root),
                 env=environment,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
@@ -72,7 +73,7 @@ class QuestionBankAutomation:
             else:
                 self._last_result = {
                     "status": "failed",
-                    "message": "面经采集失败。请检查服务网络和百炼配置后重试。",
+                    "message": "题库采集失败。请查看站点覆盖与服务网络。",
                     "exitCode": process.returncode,
                 }
         except asyncio.CancelledError:
@@ -81,7 +82,7 @@ class QuestionBankAutomation:
                 await process.communicate()
             raise
         except (OSError, ValueError):
-            self._last_result = {"status": "failed", "message": "未能启动面经采集，请检查 Python 环境。"}
+            self._last_result = {"status": "failed", "message": "未能启动题库采集，请检查 Python 环境。"}
 
     async def _schedule_loop(self) -> None:
         while True:

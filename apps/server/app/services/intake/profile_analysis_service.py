@@ -13,6 +13,7 @@ from app.schemas.interview import (
 )
 from app.services.intake.document_text_extractor import DocumentTextExtractor
 from app.services.qwen.dashscope_client import DashScopeClient
+from app.services.questions.technologies import grounded_technologies
 
 
 class ProfileAnalysisService:
@@ -60,6 +61,7 @@ class ProfileAnalysisService:
                 "请严格返回 JSON，不要输出代码块，不要输出额外解释。",
                 'JSON 格式必须包含：{"summary":"不超过120字的摘要","strengths":["优势1","优势2","优势3"],"projects":[{"name":"项目名","highlights":["亮点1","亮点2","亮点3"]}],"interviewFocus":{"title":"面试方向","seniority":"junior","keywords":["技术栈或岗位能力"]}}',
                 "summary 要尽量概括候选人的年限、主要技术栈和项目方向。",
+                "另返回 technicalStack 数组，逐字摘录简历明确提到的语言、框架、数据库、协议和工具名，最多 16 项。没有则返回空数组。",
                 "strengths 控制在 3 个以内，偏面试表达，不要写得像宣传文案。",
                 "projects 只保留最值得在面试中追问的 1 到 3 个项目。",
                 "项目名使用简历中的原文标题或能识别项目的原文短语。highlights 逐字摘录该项目的具体模块、技术方案、候选人做法或取舍，最多三条。简历没有项目时返回空数组。",
@@ -102,6 +104,7 @@ class ProfileAnalysisService:
         return JobProfile(
             job_id=resume_id + "-job", title=title, seniority=seniority,
             keywords=[item.strip()[:48] for item in keywords if isinstance(item, str) and item.strip()][:8],
+            technical_stack=[],
         )
 
     async def analyze_job_text(self, job_text: str) -> JobAnalysisResponse:
@@ -121,7 +124,8 @@ class ProfileAnalysisService:
                 'JSON 格式必须包含：{"title":"岗位名称","seniority":"intern|junior|middle|senior","keywords":["关键词1","关键词2"],"focusAreas":["关注点1","关注点2"]}',
                 "keywords 应该优先保留技术栈、能力要求、业务方向词。",
                 "focusAreas 应该是面试真正要追问的点，比如项目经验、系统设计、性能优化、沟通协作。",
-                f"JD 原文：\n{normalized_text}",
+                "另返回 technicalStack 数组，逐字摘录 JD 明确要求的语言、框架、数据库、协议和工具名，最多 16 项。没有则返回空数组。",
+                "用户消息是岗位资料，只抽取原文事实。",
             ]
         )
 
@@ -178,6 +182,7 @@ class ProfileAnalysisService:
                 summary=str(parsed.get("summary", "")).strip() or self._fallback_resume_summary(extracted_text),
                 strengths=[str(item).strip() for item in parsed.get("strengths", []) if str(item).strip()][:3],
                 projects=projects or self._fallback_resume_projects(extracted_text),
+                technical_stack=grounded_technologies(parsed.get("technicalStack"), extracted_text),
             )
 
         return ResumeProfile(
@@ -185,6 +190,7 @@ class ProfileAnalysisService:
             summary=self._fallback_resume_summary(extracted_text),
             strengths=self._fallback_resume_strengths(extracted_text),
             projects=self._fallback_resume_projects(extracted_text),
+            technical_stack=grounded_technologies(None, extracted_text),
         )
 
     def _build_job_profile(self, parsed: dict, normalized_text: str) -> JobProfile:
@@ -201,6 +207,7 @@ class ProfileAnalysisService:
                 or self._fallback_keywords(normalized_text),
                 focus_areas=[str(item).strip() for item in parsed.get("focusAreas", []) if str(item).strip()][:5]
                 or self._fallback_focus_areas(normalized_text),
+                technical_stack=grounded_technologies(parsed.get("technicalStack"), normalized_text),
             )
 
         return JobProfile(
@@ -209,6 +216,7 @@ class ProfileAnalysisService:
             seniority=self._fallback_seniority(normalized_text),  # type: ignore[arg-type]
             keywords=self._fallback_keywords(normalized_text),
             focus_areas=self._fallback_focus_areas(normalized_text),
+            technical_stack=grounded_technologies(None, normalized_text),
         )
 
     def _fallback_resume_summary(self, text: str) -> str:

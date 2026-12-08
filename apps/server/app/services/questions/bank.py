@@ -11,11 +11,14 @@ from pathlib import Path
 from typing import Literal
 from unicodedata import normalize
 
-from app.schemas.interview import CommunityQuestionSource, InterviewSessionSnapshot, ResumeProject
+from app.schemas.interview import CommunityQuestionSource, InterviewSessionSnapshot, ResumeProject, TechnicalQuestion
 from app.services.questions.source_types import Candidate, SourceKind
 from app.services.questions.topics import DOMAIN_NAMES, TOPICS, contains_keyword, role_domain, topics_in
 
 Difficulty = Literal["basic", "applied", "advanced"]
+QuestionCategory = Literal["interview", "technical"]
+DIFFICULTY_RANK = {"basic": 0, "applied": 1, "advanced": 2}
+SENIORITY_TARGET = {"intern": 0, "junior": 0, "middle": 1, "senior": 2}
 
 AGENT_FRAMEWORK_CAPABILITIES = {
     "LangGraph": ("编排", "工作流", "状态机", "状态流转", "检查点", "多智能体", "workflow", "state machine"),
@@ -30,6 +33,7 @@ class SourceArticle:
     platform: str
     kind: SourceKind | None = None
     published_on: str | None = None
+    license: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,7 +67,8 @@ CREATE TABLE IF NOT EXISTS sources (
     read_at TEXT NOT NULL,
     filter_key TEXT NOT NULL DEFAULT '',
     kind TEXT,
-    published_on TEXT
+    published_on TEXT,
+    license TEXT
 );
 CREATE TABLE IF NOT EXISTS questions (
     id TEXT PRIMARY KEY,
@@ -71,7 +76,8 @@ CREATE TABLE IF NOT EXISTS questions (
     topic TEXT NOT NULL,
     domain TEXT NOT NULL,
     difficulty TEXT NOT NULL,
-    source_url TEXT NOT NULL REFERENCES sources(url)
+    source_url TEXT NOT NULL REFERENCES sources(url),
+    category TEXT NOT NULL DEFAULT 'interview'
 );
 CREATE INDEX IF NOT EXISTS question_topic ON questions(topic, domain);
 CREATE TABLE IF NOT EXISTS collection_tags (
@@ -122,14 +128,20 @@ class QuestionBank:
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as db:
+        with closing(self._connect()) as db, db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
             db.executescript(_SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
             columns = {column["name"] for column in db.execute("PRAGMA table_info(sources)")}
-            for column, definition in (("filter_key", "TEXT NOT NULL DEFAULT ''"), ("kind", "TEXT"), ("published_on", "TEXT")):
+            for column, definition in (
+                ("filter_key", "TEXT NOT NULL DEFAULT ''"), ("kind", "TEXT"), ("published_on", "TEXT"), ("license", "TEXT"),
+            ):
                 if column not in columns:
                     db.execute(f"ALTER TABLE sources ADD COLUMN {column} {definition}")
+            if "category" not in {column["name"] for column in db.execute("PRAGMA table_info(questions)")}:
+                db.execute("ALTER TABLE questions ADD COLUMN category TEXT NOT NULL DEFAULT 'interview'")
+            db.execute("CREATE INDEX IF NOT EXISTS question_category_topic ON questions(category, topic)")
             if "coverage" not in {column["name"] for column in db.execute("PRAGMA table_info(sync_runs)")}:
                 db.execute("ALTER TABLE sync_runs ADD COLUMN coverage TEXT NOT NULL DEFAULT '[]'")
             db.executemany(
@@ -238,21 +250,26 @@ class QuestionBank:
     def save(self, source: SourceArticle, status: str, questions: list[CommunityQuestion], filter_key: str = "") -> int:
         with closing(self._connect()) as db, db:
             db.execute(
-                """INSERT INTO sources (url, platform, title, status, read_at, filter_key, kind, published_on)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """INSERT INTO sources (url, platform, title, status, read_at, filter_key, kind, published_on, license)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(url) DO UPDATE SET title=excluded.title, read_at=excluded.read_at,
                 filter_key=excluded.filter_key, kind=COALESCE(excluded.kind, sources.kind),
                 published_on=COALESCE(excluded.published_on, sources.published_on),
+                license=COALESCE(excluded.license, sources.license),
                 status=CASE WHEN sources.status='imported' THEN sources.status ELSE excluded.status END""",
-                (source.url, source.platform, source.title, status, now(), filter_key, source.kind, source.published_on),
+                (source.url, source.platform, source.title, status, now(), filter_key, source.kind, source.published_on, source.license),
             )
+            category = "technical" if source.kind == "technical" else "interview"
             count = 0
             for question in questions:
                 key = compact(question.text)
+                if category == "technical":
+                    key = "technical:" + normalize("NFKC", question.topic).casefold() + ":" + key
                 id_value = sha256(key.encode("utf-8")).hexdigest()[:24]
                 count += db.execute(
-                    "INSERT OR IGNORE INTO questions VALUES (?, ?, ?, ?, ?, ?)",
-                    (id_value, question.text, question.topic, question.domain, question.difficulty, source.url),
+                    "INSERT OR IGNORE INTO questions (id, text, topic, domain, difficulty, source_url, category) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (id_value, question.text, question.topic, question.domain, question.difficulty, source.url, category),
                 ).rowcount
             db.execute("UPDATE collection_queue SET handled=1, retry_at=NULL WHERE filter_key=? AND url=?",
                        (filter_key, source.url))
@@ -275,6 +292,7 @@ class QuestionBank:
     def stats(self) -> dict:
         with closing(self._connect()) as db:
             total = db.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+            counts = dict(db.execute("SELECT category, COUNT(*) FROM questions GROUP BY category").fetchall())
             posts = db.execute("SELECT COUNT(DISTINCT source_url) FROM questions").fetchone()[0]
             scanned = db.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
             platforms = [dict(row) for row in db.execute(
@@ -301,14 +319,18 @@ class QuestionBank:
             result["sources"] = json.loads(result.pop("coverage"))
             return result
 
-        return {"questions": total, "posts": posts, "scanned": scanned, "platforms": platforms, "domains": domains,
+        return {"questions": total, "questionCounts": {key: counts.get(key, 0) for key in ("interview", "technical")},
+                "posts": posts, "scanned": scanned, "platforms": platforms, "domains": domains,
                 "tags": self.get_tags(), "automation": self.automation_settings(),
                 "lastSync": run_info(last), "syncProgress": run_info(recent) if recent and not recent["finishedAt"] else None}
 
     def browse(self, *, keyword: str, domain: str | None, difficulty: Difficulty | None,
-               page: int, page_size: int) -> dict:
+               page: int, page_size: int, category: QuestionCategory | None = None) -> dict:
         filters = []
         params = []
+        if category:
+            filters.append("q.category = ?")
+            params.append(category)
         if domain:
             filters.append("q.domain = ?")
             params.append(domain)
@@ -328,7 +350,8 @@ class QuestionBank:
             last_page = max(1, (total + page_size - 1) // page_size)
             page = min(page, last_page)
             rows = db.execute(
-                "SELECT q.id, q.text, q.topic, q.domain, q.difficulty, s.url, s.title, s.platform, s.kind, s.published_on" + match
+                "SELECT q.id, q.text, q.topic, q.domain, q.difficulty, q.category, "
+                "s.url, s.title, s.platform, s.kind, s.published_on, s.license" + match
                 + " ORDER BY q.rowid DESC LIMIT ? OFFSET ?",
                 [*params, page_size, (page - 1) * page_size],
             ).fetchall()
@@ -336,13 +359,40 @@ class QuestionBank:
         items = [
             {
                 "id": row["id"], "text": row["text"], "topic": row["topic"], "domain": row["domain"],
-                "domainName": DOMAIN_NAMES.get(row["domain"], row["domain"]), "difficulty": row["difficulty"],
+                "domainName": DOMAIN_NAMES.get(row["domain"], row["domain"]), "difficulty": row["difficulty"], "category": row["category"],
                 "source": {"title": row["title"], "platform": row["platform"], "url": row["url"],
-                           "kind": row["kind"], "publishedOn": row["published_on"]},
+                           "kind": row["kind"], "publishedOn": row["published_on"], "license": row["license"]},
             }
             for row in rows
         ]
         return {"items": items, "total": total, "page": page, "pageSize": page_size}
+
+    def technical_candidates(
+        self, session: InterviewSessionSnapshot, topics: list[str],
+    ) -> dict[str, list[TechnicalQuestion]]:
+        if not topics:
+            return {}
+        placeholders = ",".join("?" for _ in topics)
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT q.*, s.url, s.title, s.platform FROM questions q JOIN sources s ON s.url=q.source_url "
+                f"WHERE q.category='technical' AND q.topic IN ({placeholders})", topics,
+            ).fetchall()
+        target = SENIORITY_TARGET.get(session.job_profile.seniority if session.job_profile else "", 1)
+        ranked = sorted(rows, key=lambda row: (
+            abs(DIFFICULTY_RANK[row["difficulty"]] - target),
+            sha256((session.session_id + row["id"]).encode()).hexdigest(),
+        ))
+        candidates: dict[str, list[TechnicalQuestion]] = defaultdict(list)
+        for row in ranked:
+            topic = row["topic"]
+            candidates[topic].append(TechnicalQuestion(
+                topic=topic, text=row["text"], source=CommunityQuestionSource(
+                    question_id=row["id"], title=row["title"], url=row["url"], platform=row["platform"],
+                    topic=topic, difficulty=row["difficulty"],
+                ),
+            ))
+        return dict(candidates)
 
     def select_project_questions(self, session: InterviewSessionSnapshot, answer: str) -> list[QuestionMatch]:
         resume = session.resume_profile
@@ -357,17 +407,18 @@ class QuestionBank:
         recent_topics = {topic.label for topic in topics_in(recent)}
         job = session.job_profile
         role = role_domain(job.title) if job else None
-        previous = [turn.community_source for turn in session.turns if turn.community_source]
+        previous = [turn.community_source for turn in session.project_turns if turn.community_source]
         used_ids = {source.question_id for source in previous}
         used_topics = {source.topic for source in previous}
         spoken = {compact(turn.question) for turn in session.turns}
-        target = {"intern": 0, "junior": 0, "middle": 1, "senior": 2}.get(job.seniority if job else "", 1)
-        levels = {"basic": 0, "applied": 1, "advanced": 2}
+        target = SENIORITY_TARGET.get(job.seniority if job else "", 1)
 
         project_matches: dict[str, list[tuple[int, ResumeProject, int]]] = defaultdict(list)
         with closing(self._connect()) as db:
             known_topics = {topic.label for topic in TOPICS}
-            custom_topics = {row["topic"] for row in db.execute("SELECT DISTINCT topic FROM questions")} - known_topics
+            custom_topics = {
+                row["topic"] for row in db.execute("SELECT DISTINCT topic FROM questions WHERE category='interview'")
+            } - known_topics
             for index, project in enumerate(projects):
                 project_name = normalize("NFKC", project.name).casefold().strip()
                 active_project = bool(project_name and contains_keyword(recent, project_name))
@@ -381,7 +432,7 @@ class QuestionBank:
             placeholders = ",".join("?" for _ in project_matches)
             rows = list(db.execute(
                 "SELECT q.*, s.url, s.title, s.platform FROM questions q JOIN sources s ON s.url=q.source_url WHERE "
-                f"q.topic IN ({placeholders})", tuple(project_matches),
+                f"q.category='interview' AND q.topic IN ({placeholders})", tuple(project_matches),
             ))
 
         best_by_topic: dict[tuple[int, str], tuple[tuple[int, str], QuestionMatch]] = {}
@@ -391,7 +442,7 @@ class QuestionBank:
             topic = row["topic"]
             score = 6 if topic in recent_topics else 0
             score += 4 if role == row["domain"] else 0
-            score -= 3 * abs(levels.get(row["difficulty"], 1) - target)
+            score -= 3 * abs(DIFFICULTY_RANK.get(row["difficulty"], 1) - target)
             score -= 9 if topic in used_topics else 0
             order = sha256((session.session_id + row["id"]).encode()).hexdigest()
             source = CommunityQuestionSource(

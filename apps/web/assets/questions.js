@@ -1,6 +1,7 @@
 import { $, request } from "./common.js";
 
 const search = $("question-search");
+const category = $("question-category");
 const domain = $("question-domain");
 const difficulty = $("question-difficulty");
 const results = $("question-list");
@@ -14,14 +15,14 @@ const pagination = $("question-pagination");
 const previous = $("question-prev");
 const next = $("question-next");
 const levels = { basic: "基础", applied: "应用", advanced: "进阶" };
-const sourceTypes = { interview: "面经", archive: "面经整理", discussion: "技术讨论" };
+const sourceTypes = { interview: "面经", archive: "面经整理", discussion: "技术讨论", technical: "技术八股" };
 
 let page = 1;
 let pending;
 let debounce;
 
 function sourceLink(source) {
-  const label = [source.platform, sourceTypes[source.kind], source.title].filter(Boolean).join(" · ");
+  const label = [sourceTypes[source.kind], source.platform, source.title, source.license].filter(Boolean).join(" · ");
   const element = document.createElement(/^https?:\/\//i.test(source.url) ? "a" : "span");
   element.className = "bank-source";
   element.textContent = label;
@@ -56,9 +57,10 @@ async function loadPage(target = 1, focusResults = false) {
   const controller = new AbortController();
   pending = controller;
   const keyword = search.value.trim();
-  const filtered = Boolean(keyword || domain.value || difficulty.value);
+  const filtered = Boolean(keyword || category.value || domain.value || difficulty.value);
   const params = new URLSearchParams({ page: String(target) });
   if (keyword) params.set("q", keyword);
+  if (category.value) params.set("category", category.value);
   if (domain.value) params.set("domain", domain.value);
   if (difficulty.value) params.set("difficulty", difficulty.value);
   results.setAttribute("aria-busy", "true");
@@ -106,6 +108,7 @@ $("question-filters").addEventListener("submit", (event) => {
   loadPage();
 });
 domain.addEventListener("change", () => loadPage());
+category.addEventListener("change", () => loadPage());
 difficulty.addEventListener("change", () => loadPage());
 clear.addEventListener("click", () => {
   $("question-filters").reset();

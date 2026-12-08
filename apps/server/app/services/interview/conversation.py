@@ -44,7 +44,7 @@ _DIRECT_CLARIFICATION = re.compile(
 )
 _QUESTION_HINT = re.compile(r"[？?]|(?:吗|么)[。！!]*$|(?:是指|什么意思|哪几个|哪个|哪一个|怎么理解|要不要|能否)")
 _ANSWER_MARKERS = re.compile(r"(?:我|我们)(?:当时|会|用|先|负责|做了|选择|实现|测试|通过|采用|主要|在.+?时)|"
-                             r"(?:因为|例如|比如|具体做法|实际情况|举例来说|没做过|没接触过|不确定答案|我不知道)")
+                             r"(?:因为|例如|比如|具体做法|实际情况|举例来说|没做过|没接触过|没学过|不确定答案|我不知道|我不会|我不太了解)")
 
 
 def conversation_intent(transcript: str) -> ConversationIntent | None:

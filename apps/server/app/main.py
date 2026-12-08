@@ -21,18 +21,21 @@ from app.schemas.interview import (
     InterviewSessionSnapshot,
     InterviewTurn,
     JobAnalysisRequest,
+    SelfIntroduction,
     SessionStatus,
+    TechnicalQuestion,
 )
 from app.services.intake.document_text_extractor import MAX_RESUME_BYTES
 from app.services.intake.profile_analysis_service import ProfileAnalysisService
 from app.services.interview.answer_evaluator import AnswerEvaluator, EvaluationError
-from app.services.interview.conversation import classify_submission
+from app.services.interview.conversation import classify_submission, conversation_intent
 from app.services.interview.dashscope_realtime_adapter import DashScopeRealtimeAdapter, RealtimeError
 from app.services.interview.interview_orchestrator import InterviewOrchestrator
 from app.services.interview.realtime_session_service import RealtimeSessionService
+from app.services.interview.technical_round import plan_technical_round
 from app.services.qwen.dashscope_client import DashScopeClient, ModelError
 from app.services.questions.automation import QuestionBankAutomation
-from app.services.questions.bank import Difficulty, QuestionBank, QuestionMatch
+from app.services.questions.bank import Difficulty, QuestionBank, QuestionCategory, QuestionMatch
 from app.services.report.report_generator import ReportGenerator
 
 # FastAPI 应用入口。
@@ -169,11 +172,13 @@ async def browse_question_bank(
     q: str = Query(default="", max_length=100),
     domain: str | None = Query(default=None, max_length=32),
     difficulty: Difficulty | None = None,
+    category: QuestionCategory | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=12, ge=1, le=50),
 ) -> dict[str, Any]:
     return await asyncio.to_thread(
-        app.state.question_bank.browse, keyword=q, domain=domain, difficulty=difficulty, page=page, page_size=page_size,
+        app.state.question_bank.browse, keyword=q, domain=domain, difficulty=difficulty,
+        category=category, page=page, page_size=page_size,
     )
 
 
@@ -195,8 +200,8 @@ async def delete_question_bank_tag(tag: str) -> dict[str, Any]:
 
 
 @app.post("/api/v1/question-bank/sync")
-async def sync_question_bank() -> dict[str, Any]:
-    return app.state.question_automation.trigger()
+async def sync_question_bank(category: QuestionCategory | None = None) -> dict[str, Any]:
+    return app.state.question_automation.trigger(category)
 
 
 @app.post("/api/v1/question-bank/automation")
@@ -410,23 +415,37 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
     follow_up_timing: tuple[str, float, float, float] | None = None
     timed_response_id: str | None = None
     spoken_text = ""
-    planned_question: QuestionMatch | None = None
+    planned_project: QuestionMatch | None = None
+    planned_technical: TechnicalQuestion | None = None
     exchange: InterviewExchange | None = None
+    introduction_ready = False
 
-    async def send_next_question(answer: str) -> None:
-        nonlocal planned_question
+    async def send_next_question(answer: str = "") -> None:
+        nonlocal planned_project, planned_technical
         bank = app.state.question_bank
+        if not session.project_turns:
+            if session.technical_questions is None:
+                session.technical_questions = await plan_technical_round(session, bank, dashscope_client)
+            if session.status == SessionStatus.FINISHED:
+                return
+            next_index = len(session.turns)
+            if next_index < len(session.technical_questions):
+                planned_technical = session.technical_questions[next_index]
+                await realtime_service.ask_technical_question(session, planned_technical, first=next_index == 0)
+            else:
+                await realtime_service.start_opening_question(session)
+            return
         try:
             candidates = await asyncio.to_thread(bank.select_project_questions, session, answer)
         except (sqlite3.Error, OSError):
             candidates = []
-        planned_question = await orchestrator.adapt_project_question(dashscope_client, session, candidates, answer)
+        planned_project = await orchestrator.adapt_project_question(dashscope_client, session, candidates, answer)
         if session.status == SessionStatus.FINISHED:
             return
-        if planned_question is None:
+        if planned_project is None:
             await realtime_service.ask_next_question(session, answer)
         else:
-            await realtime_service.ask_community_question(session, planned_question.text)
+            await realtime_service.ask_community_question(session, planned_project.text)
 
     async def evaluate(turn: InterviewTurn) -> None:
         try:
@@ -477,11 +496,28 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
         nonlocal exchange, follow_up_timing, spoken_text
         while True:
             transcript, metrics, submitted, transcribed = await answers.get()
+            if session.status == SessionStatus.FINISHED:
+                return
+            answer = transcript["text"]
+            if transcript.get("stage") == "introduction":
+                introduction = session.introduction
+                if introduction is None or not session.awaiting_introduction:
+                    continue
+                intent = conversation_intent(answer) if re.search(r"[^\W_]", answer) else "unclear"
+                transcript["intent"] = intent
+                if intent is None:
+                    introduction.answer = answer
+                outgoing.put_nowait(transcript)
+                if intent is None:
+                    try:
+                        await send_next_question()
+                    except (RealtimeError, OSError) as exc:
+                        emit_error(str(exc))
+                continue
             turn = session.current_turn
             if turn is None or turn.answer is not None or exchange is not None:
                 emit_error("请在面试官提出下一题后再提交回答。")
                 continue
-            answer = transcript["text"]
             decision = await classify_submission(dashscope_client, answer, turn)
             intent = decision.intent
             if session.status == SessionStatus.FINISHED:
@@ -522,10 +558,22 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
                 emit_error(str(exc))
 
     def emit(event: dict[str, Any]) -> None:
-        nonlocal committed_at, audio_metrics, exchange, follow_up_timing, spoken_text, timed_response_id, planned_question
+        nonlocal committed_at, audio_metrics, exchange, follow_up_timing, spoken_text, timed_response_id
+        nonlocal planned_project, planned_technical, introduction_ready
         event_type = event["type"]
         if event_type == "session.connected":
             session.status = SessionStatus.IN_PROGRESS
+            event["introductionPending"] = session.awaiting_introduction
+            if session.awaiting_introduction:
+                event["stage"] = "introduction"
+            elif session.current_turn:
+                event["stage"] = session.current_turn.stage
+            else:
+                event["stage"] = "project" if session.technical_questions == [] else "technical"
+            if session.introduction and session.introduction.answer:
+                event["introductionAnswer"] = session.introduction.answer
+            if session.introduction and session.introduction.skipped:
+                event["introductionSkipped"] = True
         elif event_type == "assistant.response.created":
             spoken_text = ""
             timed_response_id = event.get("turnId") if follow_up_timing else None
@@ -534,8 +582,11 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
         elif event_type == "interrupt.confirmed":
             if exchange is not None:
                 emit({"type": "interviewer.replied", "sessionId": session_id, "text": spoken_text})
-            elif spoken_text.strip() and (session.current_turn is None or session.current_turn.answer is not None):
-                emit({"type": "interviewer.question", "sessionId": session_id, "text": spoken_text})
+            elif event.get("purpose") == "introduction":
+                emit({"type": "interviewer.introduction", "sessionId": session_id})
+            elif session.current_turn is None or session.current_turn.answer is not None:
+                text = planned_technical.text if planned_technical else spoken_text
+                emit({"type": "interviewer.question", "sessionId": session_id, "text": text})
         elif event_type == "assistant.exchange.done":
             if exchange is not None:
                 emit({"type": "interviewer.replied", "sessionId": session_id, "text": spoken_text})
@@ -546,28 +597,47 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
             exchange.interviewer = str(event.get("text") or "").strip() or None
             event.update(turnId=session.current_turn.turn_id, intent=exchange.intent, text=exchange.interviewer or "")
             exchange = None
-        elif event_type == "provider.error" and exchange is not None:
+        elif event_type == "provider.error":
             exchange = None
+            if not session.project_turns and not session.awaiting_introduction and (
+                session.current_turn is None or session.current_turn.answer is not None
+            ):
+                event["fatal"] = True
+        elif event_type == "interviewer.introduction":
+            if not session.awaiting_introduction or session.introduction is None or introduction_ready:
+                return
+            introduction_ready = True
+            event["text"] = session.introduction.prompt
         elif event_type == "interviewer.question":
             question = str(event.get("text") or "").strip()
-            if not question:
+            if not question or session.awaiting_introduction:
                 return
             if session.current_turn is None or session.current_turn.answer is not None:
                 focus = orchestrator.focus(session)
-                source = planned_question.source if planned_question and planned_question.matches_spoken(question) else None
-                planned_question = None
+                if planned_technical:
+                    source = planned_technical.source
+                    focus_name = planned_technical.topic
+                    reason = "匹配简历或 JD 中的技术栈。"
+                else:
+                    source = planned_project.source if planned_project and planned_project.matches_spoken(question) else None
+                    focus_name = source.topic if source else focus.name
+                    reason = "结合简历项目的具体做法改编社区面经考点。" if source else focus.instructions
                 session.current_turn = InterviewTurn(
                     turn_id=f"turn_{len(session.turns) + 1}",
                     turn_index=len(session.turns) + 1,
                     question=question,
-                    focus=source.topic if source else focus.name,
-                    follow_up_reason="结合简历项目的具体做法改编社区面经考点。" if source else focus.instructions,
+                    stage="technical" if planned_technical else "project",
+                    focus=focus_name,
+                    follow_up_reason=reason,
                     community_source=source,
                 )
+                planned_project = planned_technical = None
                 session.turns.append(session.current_turn)
             event.update(
                 turnId=session.current_turn.turn_id,
                 turnIndex=session.current_turn.turn_index,
+                stage=session.current_turn.stage,
+                technicalSkipped=session.current_turn.turn_index == 1 and session.technical_questions == [],
                 focus=session.current_turn.focus,
                 text=session.current_turn.question,
                 activeQuestion=session.current_turn.active_question,
@@ -578,11 +648,18 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
         elif event_type == "answer.committed":
             committed_at = perf_counter()
             audio_metrics = AnswerAudioMetrics.model_validate(event["audioMetrics"])
+        elif event_type == "transcript.partial":
+            if session.current_turn is None and session.introduction and session.introduction.skipped:
+                return
         elif event_type == "transcript.final":
             answer = str(event.get("text") or "").strip()
             submitted, metrics = committed_at, audio_metrics
             committed_at = None
             audio_metrics = None
+            if session.awaiting_introduction:
+                if submitted is None:
+                    return
+                event["stage"] = "introduction"
             if submitted is not None and not event.get("failed"):
                 event["text"] = answer
                 answers.put_nowait((event, metrics, submitted, perf_counter()))
@@ -618,13 +695,30 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
             if not isinstance(payload, dict):
                 continue
             payload["sessionId"] = session_id
-            if payload.get("type") == "answer.commit":
-                if session.current_turn is None or session.current_turn.answer is not None:
+            event_type = payload.get("type")
+            if event_type == "answer.commit":
+                if session.awaiting_introduction and not introduction_ready:
+                    emit_error("请等面试官邀请你自我介绍后再提交录音。")
+                    continue
+                if not session.awaiting_introduction and (session.current_turn is None or session.current_turn.answer is not None):
                     emit_error("请等面试官提出下一题后再提交回答。")
                     continue
             try:
-                await realtime_service.handle_client_event(payload)
-            except RealtimeError as exc:
+                if event_type == "introduction.skip":
+                    if (
+                        session.status == SessionStatus.FINISHED
+                        or not session.awaiting_introduction
+                        or committed_at is not None
+                    ):
+                        continue
+                    session.introduction = session.introduction or SelfIntroduction()
+                    session.introduction.skipped = True
+                    emit({"type": "introduction.skipped", "sessionId": session_id})
+                    if await realtime_adapter.skip_introduction(session_id):
+                        await send_next_question()
+                else:
+                    await realtime_service.handle_client_event(payload)
+            except (RealtimeError, OSError) as exc:
                 emit_error(str(exc))
 
     # 下面开始组装“实时面试房间”所需的核心对象。
@@ -644,12 +738,15 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
     active_rooms.add(session_id)
     try:
         await realtime_service.start_realtime_interview(session)
-        if session.current_turn and session.current_turn.answer:
+        if session.awaiting_introduction:
+            session.introduction = session.introduction or SelfIntroduction()
+            await realtime_service.start_introduction(session_id, session.introduction.prompt)
+        elif session.current_turn and session.current_turn.answer:
             await send_next_question(session.current_turn.answer)
         elif session.current_turn:
             await realtime_service.create_follow_up_question(session, session.current_turn.active_question)
         else:
-            await realtime_service.start_opening_question(session)
+            await send_next_question()
 
         tasks = [asyncio.create_task(run()) for run in (send_events, receive_events, process_answers)]
         try:

@@ -15,6 +15,7 @@ from app.services.questions.collector import BOT, CommunitySources, SourceError
 from app.services.questions.curation import curate
 from app.services.questions.discovery import Discovery
 from app.services.questions.source_types import Candidate
+from app.services.questions.technical_collection import collect_technical_documents
 from app.services.questions.topics import collection_topics
 
 
@@ -24,14 +25,16 @@ async def run(args: argparse.Namespace) -> int:
     if args.status:
         print(json.dumps(bank.stats(), ensure_ascii=False))
         return 0
-    if not settings.dashscope_api_key or settings.dashscope_api_key == "your_dashscope_api_key_here":
+    has_key = bool(settings.dashscope_api_key and settings.dashscope_api_key != "your_dashscope_api_key_here")
+    if args.category == "interview" and not has_key:
         print("请先在项目根目录的 .env 配置 DASHSCOPE_API_KEY。", file=sys.stderr)
         return 1
+    collect_interviews = has_key and args.category != "technical"
 
     tags = tuple(bank.get_tags())
     scope_key = f"year-v1:{args.archive}:{args.discussion_only}\n"
     filter_key = sha256((scope_key + "\n".join(tag.casefold() for tag in tags)).encode()).hexdigest()[:16]
-    if args.recheck:
+    if collect_interviews and args.recheck:
         bank.recheck(filter_key)
     stamp = bank.start_run()
     scanned = posts = inserted = attempted = 0
@@ -39,14 +42,16 @@ async def run(args: argparse.Namespace) -> int:
     available = asyncio.Event()
     notices = set()
     discovery = None
+    technical_reports = []
 
     def enqueue(pages: list[Candidate]) -> None:
         bank.enqueue(filter_key, pages)
         available.set()
 
     def coverage() -> list[dict]:
+        reports = [asdict(entry) for entry in technical_reports]
         if discovery is None:
-            return []
+            return reports
         pending = bank.pending_counts(filter_key)
         for entry in discovery.coverage.values():
             entry.pending = pending.get(entry.name, 0)
@@ -54,7 +59,7 @@ async def run(args: argparse.Namespace) -> int:
             entry = discovery.report(host)
             entry.note = reason
             entry.cooldown_until = retry_at.isoformat() if retry_at else None
-        return [asdict(entry) for entry in discovery.coverage.values()]
+        return reports + [asdict(entry) for entry in discovery.coverage.values()]
 
     try:
         async with (
@@ -66,9 +71,23 @@ async def run(args: argparse.Namespace) -> int:
         ):
             sources = CommunitySources(web, bank)
             ai = DashScopeClient(settings.dashscope_api_key, settings.chat_endpoint, settings.dashscope_chat_model, cloud)
-            discovery = Discovery(sources, tags, since, enqueue)
-            discovery_task = asyncio.create_task(discovery.run(args.archive, args.discussion_only))
-            discovery_task.add_done_callback(lambda _: available.set())
+            if args.category != "interview":
+                technical_reports = await collect_technical_documents(sources, bank, tags)
+                scanned += sum(entry.read for entry in technical_reports)
+                posts += sum(entry.matched for entry in technical_reports)
+                inserted += sum(entry.inserted for entry in technical_reports)
+                if not technical_reports:
+                    notices.add("当前标签没有匹配的八股来源。")
+                elif any(entry.failed for entry in technical_reports):
+                    notices.add("部分八股来源读取失败，详见站点覆盖。")
+                bank.update_run(stamp, scanned, posts, inserted, coverage())
+            discovery_task = None
+            if collect_interviews:
+                discovery = Discovery(sources, tags, since, enqueue)
+                discovery_task = asyncio.create_task(discovery.run(args.archive, args.discussion_only))
+                discovery_task.add_done_callback(lambda _: available.set())
+            elif args.category == "all":
+                notices.add("配置 DASHSCOPE_API_KEY 后可同步提炼公开面经。")
             model_slots = asyncio.Semaphore(3)
 
             async def collect(candidate: Candidate) -> None:
@@ -101,7 +120,7 @@ async def run(args: argparse.Namespace) -> int:
                 report.inserted += new_count
 
             try:
-                while args.limit is None or attempted < args.limit:
+                while discovery_task is not None and (args.limit is None or attempted < args.limit):
                     available.clear()
                     limit = args.scan if args.limit is None else min(args.scan, args.limit - attempted)
                     batch = bank.pending(filter_key, set(sources.stopped), limit)
@@ -119,12 +138,13 @@ async def run(args: argparse.Namespace) -> int:
                         bank.update_run(stamp, scanned, posts, inserted, coverage())
                     print(f"本轮已读 {scanned} 页，新增 {inserted} 题。", flush=True)
             finally:
-                if not discovery_task.done():
-                    discovery_task.cancel()
-                await asyncio.gather(discovery_task, return_exceptions=True)
-        if args.limit is not None and attempted >= args.limit:
+                if discovery_task is not None:
+                    if not discovery_task.done():
+                        discovery_task.cancel()
+                    await asyncio.gather(discovery_task, return_exceptions=True)
+        if collect_interviews and args.limit is not None and attempted >= args.limit:
             notices.add("已完成指定数量的采集抽查。")
-        elif bank.pending_counts(filter_key):
+        elif collect_interviews and bank.pending_counts(filter_key):
             notices.add("部分页面待重试，下次将继续采集。")
         elif any(retry_at is not None for _, retry_at in sources.stopped.values()):
             notices.add("部分来源处于冷却期。")
@@ -135,14 +155,17 @@ async def run(args: argparse.Namespace) -> int:
     finally:
         bank.update_run(stamp, scanned, posts, inserted, coverage(), finished=True, error=" ".join(sorted(notices)) or None)
     print(json.dumps(bank.stats(), ensure_ascii=False))
-    collected_or_deferred = scanned or any(entry.indexes or entry.cooldown_until for entry in discovery.coverage.values())
-    return 0 if collected_or_deferred else 1
+    if scanned or any(entry["indexes"] or entry["cooldown_until"] for entry in coverage()):
+        return 0
+    return int(collect_interviews or bool(technical_reports))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="更新公开面经题库。")
-    parser.add_argument("--scan", type=int, default=36, help="每批处理的候选页面数，自动推进后续批次。")
-    parser.add_argument("--limit", type=int, help="只在手动抽查时设置本轮处理数量上限。")
+    parser = argparse.ArgumentParser(description="更新公开面经和技术八股题库。")
+    parser.add_argument("--category", choices=("all", "interview", "technical"), default="all",
+                        help="选择同时采集、仅采集面经或仅采集技术八股。")
+    parser.add_argument("--scan", type=int, default=36, help="每批处理的面经候选页面数。")
+    parser.add_argument("--limit", type=int, help="手动抽查时的面经处理数量上限。")
     parser.add_argument("--archive", action="store_true", help="从公开面经索引发现社区原帖。")
     parser.add_argument("--recheck", action="store_true", help="重新提炼已读的面经文章和社区归档。")
     parser.add_argument("--discussion-only", action="store_true", help="牛客部分只读取讨论文章。")

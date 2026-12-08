@@ -1,6 +1,6 @@
 import unittest
 
-from app.schemas.interview import InterviewSessionSnapshot, InterviewTurn, JobProfile, ResumeProfile, ResumeProject
+from app.schemas.interview import InterviewSessionSnapshot, InterviewTurn, JobProfile, ResumeProfile, ResumeProject, SelfIntroduction
 from app.services.interview.interview_orchestrator import InterviewOrchestrator
 
 
@@ -39,6 +39,17 @@ class OpeningQuestionTests(unittest.TestCase):
         session.turns.append(InterviewTurn(turn_id="turn_1", turn_index=1, question=prompt.splitlines()[-1],
                                            focus=focus, answer="我说明了实际做法。"))
         self.assertNotEqual(self.orchestrator.focus(session).name, focus)
+
+    def test_opening_after_introduction_follows_a_mentioned_resume_project(self):
+        session = self.new_session(0)
+        session.job_profile.keywords = []
+        session.introduction = SelfIntroduction(answer="您好，我主要参与了示例客服项目。")
+
+        spoken = self.orchestrator.build_opening_prompt(session).splitlines()[-1]
+
+        self.assertTrue(spoken.startswith("谢谢你的介绍。"))
+        self.assertIn("示例客服", spoken)
+        self.assertEqual(spoken.count("？"), 1)
 
     def test_missing_project_details_use_only_the_project_name_or_general_experience(self):
         session = InterviewSessionSnapshot(

@@ -54,7 +54,7 @@ class ReportGenerator:
         payload = {
             "context": InterviewOrchestrator.context(session),
             "turns": [
-                {"question": turn.question, "answer": turn.answer[:2200],
+                {"stage": turn.stage, "question": turn.question, "answer": turn.answer[:2200],
                  "score": turn.score_card.model_dump() if turn.score_card else None}
                 for turn in turns[-16:]
             ],

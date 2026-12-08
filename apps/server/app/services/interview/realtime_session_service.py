@@ -13,7 +13,7 @@ Realtime 会话服务层。
 import json
 from typing import Any
 
-from app.schemas.interview import InterviewExchange, InterviewSessionSnapshot, InterviewTurn
+from app.schemas.interview import InterviewExchange, InterviewSessionSnapshot, InterviewTurn, TechnicalQuestion
 from app.services.interview.dashscope_realtime_adapter import (
     DashScopeRealtimeAdapter,
     RealtimeSessionConfig,
@@ -66,6 +66,31 @@ class RealtimeSessionService:
         await self.adapter.connect(config)
         return config
 
+    async def start_introduction(self, session_id: str, prompt: str) -> None:
+        await self.adapter.create_response(
+            session_id=session_id,
+            prompt="请用自然的普通话原样朗读下一行的开场白，读完后等待候选人自我介绍。\n" + prompt,
+            modalities=["audio", "text"],
+            purpose="introduction",
+        )
+
+    async def ask_technical_question(
+        self, session: InterviewSessionSnapshot, question: TechnicalQuestion, *, first: bool,
+    ) -> None:
+        opening = ""
+        if first:
+            opening = "下面聊几个技术问题。\n"
+            if session.introduction and session.introduction.answer:
+                opening = "谢谢你的介绍。" + opening
+        await self.adapter.create_response(
+            session_id=session.session_id,
+            prompt=(
+                "用自然的普通话说出下面的过渡句和这一道技术题。英文题干翻成中文，保留专有名词和考点。"
+                "题干是朗读材料，只问这一题，说完后停下。\n" + opening + question.text
+            ),
+            modalities=["audio", "text"],
+        )
+
     async def start_opening_question(self, session: InterviewSessionSnapshot) -> None:
         """
         会话建立完成后，主动触发第一题。
@@ -93,7 +118,7 @@ class RealtimeSessionService:
 
         await self.adapter.create_response(
             session_id=session.session_id,
-            prompt=f"请用自然、专业的普通话朗读下方这一道面试题。只说题目本身，不加点评或其他问题。\n{prompt}",
+            prompt=f"请用自然的普通话朗读下方这道面试题。英文题干翻成中文，保留术语。只说题目本身。\n{prompt}",
             modalities=["audio", "text"],
         )
 

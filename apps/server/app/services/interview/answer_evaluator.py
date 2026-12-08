@@ -69,6 +69,7 @@ class AnswerEvaluator:
         ])
         payload = {
             "interview_context": InterviewOrchestrator.context(session),
+            "stage": turn.stage,
             "focus": turn.focus,
             "question": turn.question,
             "answer": answer[:6000],
@@ -122,7 +123,7 @@ class AnswerEvaluator:
             clarity=result.clarity,
             technical_accuracy=result.technical_accuracy,
             summary=result.summary,
-            star_missing=result.star_missing,
+            star_missing=result.star_missing if turn.stage == "project" else [],
             improvement_tips=result.next_steps[:3],
             evidence=evidence[:4],
             rubric_version=RUBRIC_VERSION,

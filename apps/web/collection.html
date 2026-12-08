@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>面经采集 | PerfectInterview</title>
+  <title>题库采集 | PerfectInterview</title>
   <link rel="stylesheet" href="./assets/studio.css">
   <script type="module" src="./assets/bank.js"></script>
 </head>
@@ -15,15 +15,15 @@
       </a>
       <nav class="main-nav" aria-label="工作台">
         <a href="./">准备面试</a>
-        <a href="./questions.html">面经题库</a>
-        <a href="./collection.html" aria-current="page">面经采集</a>
+        <a href="./questions.html">面试题库</a>
+        <a href="./collection.html" aria-current="page">题库采集</a>
         <a href="./report.html">最近复盘</a>
       </nav>
     </div>
   </header>
   <main class="container">
     <header class="page-head">
-      <div><h1>面经采集</h1><p>按标签持续采集近 365 天的公开面经和技术讨论。</p></div>
+      <div><h1>题库采集</h1><p>按标签采集近一年的公开面经，以及开源题集和技术文档里的八股。</p></div>
     </header>
     <div class="bank-layout">
       <section class="panel form-panel" aria-labelledby="collection-title">
@@ -38,8 +38,11 @@
         <div class="collection-schedule" aria-labelledby="collection-schedule-title">
           <h2 id="collection-schedule-title">采集计划</h2>
           <div class="automation-bar">
-            <label class="checkbox light-checkbox"><input id="auto-sync-enabled" type="checkbox"><span>服务运行时每日自动采集</span></label>
+            <label class="checkbox light-checkbox"><input id="auto-sync-enabled" type="checkbox"><span>服务运行时每日更新两类题库</span></label>
             <label class="time-field" for="sync-time">时间<input id="sync-time" type="time" value="08:30"></label>
+            <label class="time-field" for="sync-category">本次采集<select id="sync-category">
+              <option value="">面经和八股</option><option value="interview">仅面经</option><option value="technical">仅八股</option>
+            </select></label>
             <button class="button primary" id="sync-bank-now" type="button">立即采集</button>
           </div>
           <p class="field-status" id="automation-status" role="status">正在加载采集设置…</p>
@@ -49,6 +52,8 @@
         <h2 id="bank-title">采集结果</h2>
         <dl class="session-summary bank-summary">
           <div><dt>已收录题目</dt><dd id="bank-count">—</dd></div>
+          <div><dt>面经</dt><dd id="bank-interview-count">—</dd></div>
+          <div><dt>技术八股</dt><dd id="bank-technical-count">—</dd></div>
           <div><dt>来源页面</dt><dd id="bank-posts">—</dd></div>
           <div><dt>最近同步</dt><dd id="bank-updated">—</dd></div>
         </dl>

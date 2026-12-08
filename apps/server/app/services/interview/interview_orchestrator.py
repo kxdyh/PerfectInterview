@@ -59,11 +59,12 @@ class InterviewOrchestrator:
         self._recent_openings: deque[tuple[frozenset[str], OpeningQuestion]] = deque(maxlen=64)
 
     def focus(self, session: InterviewSessionSnapshot) -> InterviewFocus:
-        answered = sum(bool(turn.answer) for turn in session.turns)
+        projects = session.project_turns
+        answered = sum(bool(turn.answer) for turn in projects)
         if not answered:
             opening = session.opening_question
             return InterviewFocus(opening.focus, "按本场资料选择开场角度。") if opening else FOCUSES[0]
-        first_focus = session.turns[0].focus
+        first_focus = projects[0].focus
         followups = [focus for focus in FOCUSES[1:] if focus.name != first_focus]
         return followups[min(answered - 1, len(followups) - 1)]
 
@@ -78,7 +79,7 @@ class InterviewOrchestrator:
                 "正式提问时每轮只问一道清楚的口语题，只考察一个点。候选人确认语音、问候或要求澄清时，简短回应后等待答原题。",
                 "保持自然语速，不念标题、编号、评分或参考答案。",
                 "优先追问候选人自己的决策、证据或验证过程。候选人没说过的经历或数字不能归给他。",
-                PROJECT_QUESTION_GUIDANCE,
+                "进入项目追问阶段后，" + PROJECT_QUESTION_GUIDANCE,
                 TRANSCRIPT_GUIDANCE,
                 "需要确认术语含义时，围绕它在回答中的用途或步骤中性补问，允许候选人用自己的话描述。",
                 "避免重复问已经回答的问题。含糊时针对一个细节澄清。面试过程中保留评分和建议到复盘。",
@@ -91,7 +92,13 @@ class InterviewOrchestrator:
         if session.opening_question is None:
             session.opening_question = self._select_opening(session)
         opening = session.opening_question
-        return "请用普通话原样朗读下一行的问候和一道题，读完后停下。\n你好。" + opening.context + opening.question
+        if any(turn.stage == "technical" for turn in session.turns):
+            greeting = "接下来聊聊你的项目经历。"
+        elif session.introduction and session.introduction.skipped:
+            greeting = "我们直接聊聊你的项目经历。"
+        else:
+            greeting = "谢谢你的介绍。" if session.introduction and session.introduction.answer else "你好。"
+        return "请用普通话原样朗读下一行的话，读完后停下。\n" + greeting + opening.context + opening.question
 
     def _select_opening(self, session: InterviewSessionSnapshot) -> OpeningQuestion:
         contexts, templates = self._opening_options(session)
@@ -133,28 +140,31 @@ class InterviewOrchestrator:
         projects = session.resume_profile.projects[:4] if session.resume_profile else []
         job_words = session.job_profile.keywords if session.job_profile else []
         keywords = {word.strip().casefold() for word in job_words if word.strip()}
-        named: list[tuple[int, str]] = []
-        detailed: list[tuple[int, str]] = []
+        introduction = compact(session.introduction.answer or "") if session.introduction else ""
+        named: list[tuple[int, bool, str]] = []
+        detailed: list[tuple[int, bool, str]] = []
         for project in projects:
             name = " ".join(project.name.split())[:80]
             if not name:
                 continue
             material = " ".join([name, *project.highlights[:4]]).casefold()
             relevance = sum(contains_keyword(material, word) for word in keywords)
-            named.append((relevance, f"你简历上写到了「{name}」这个项目。"))
+            name_key = compact(name)
+            mentioned = len(name_key) >= 2 and name_key in introduction
+            named.append((relevance, mentioned, f"你简历上写到了「{name}」这个项目。"))
             for highlight in project.highlights[:4]:
                 detail = re.split(r"[。；;！？!?]", " ".join(highlight.split()), maxsplit=1)[0].strip(" -•：:，,")
                 if len(detail) > 72:
                     detail = re.split(r"[，,]", detail, maxsplit=1)[0].strip()
                 detail_key = compact(detail)
                 if len(detail) <= 72 and len(detail_key) >= 5 and detail_key not in TOPIC_TERMS:
-                    detailed.append((relevance, f"你在「{name}」的项目介绍里提到「{detail}」。"))
+                    detailed.append((relevance, mentioned, f"你在「{name}」的项目介绍里提到「{detail}」。"))
 
         if not named:
             return [""], EXPERIENCE_OPENERS
-        choices = sorted(detailed or named, key=lambda item: item[0], reverse=True)
-        relevant = [context for score, context in choices if score > 0]
-        contexts = relevant or [context for _, context in choices]
+        choices = sorted(detailed or named, key=lambda item: (item[0], item[1]), reverse=True)
+        relevant = [context for score, _, context in choices if score > 0]
+        contexts = relevant or [context for _, _, context in choices]
         return list(dict.fromkeys(contexts)), PROJECT_OPENERS if detailed else PROJECT_NAME_OPENERS
 
     def build_next_prompt(self, session: InterviewSessionSnapshot, answer: str) -> str:

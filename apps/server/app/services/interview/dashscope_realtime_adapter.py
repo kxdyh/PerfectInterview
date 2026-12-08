@@ -11,9 +11,13 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from app.schemas.interview import RealtimeProvider, RoomPhase
-from app.services.interview.audio_meter import AudioMeter
+from app.services.interview.audio_meter import AudioMeter, SAMPLES_PER_SECOND
 
-ResponsePurpose = Literal["question", "exchange"]
+ResponsePurpose = Literal["introduction", "question", "exchange"]
+MIN_AUDIO_BYTES = SAMPLES_PER_SECOND * 2 // 10
+# Qwen-Audio 的单段上限为 30 秒，留出余量并优先在自然停顿处切段。
+INTRODUCTION_SEGMENT_BYTES = SAMPLES_PER_SECOND * 2 * 28
+INTRODUCTION_PAUSE_BYTES = SAMPLES_PER_SECOND * 2 * 25
 
 
 @dataclass
@@ -31,6 +35,17 @@ class RealtimeSessionConfig:
 
 
 @dataclass
+class IntroductionCapture:
+    buffered_bytes: int = 0
+    parts: list[str] = field(default_factory=list)
+    pending_segment: asyncio.Future[None] | None = None
+    error: str | None = None
+
+    def transcript(self, tail: str = "") -> str:
+        return "\n".join([*self.parts, tail]).strip()
+
+
+@dataclass
 class SessionRuntime:
     config: RealtimeSessionConfig
     socket: ClientConnection
@@ -43,6 +58,7 @@ class SessionRuntime:
     awaiting_transcript: bool = False
     transcript_item_id: str | None = None
     response_purpose: ResponsePurpose = "question"
+    introduction: IntroductionCapture | None = None
 
 
 class RealtimeError(RuntimeError):
@@ -179,8 +195,9 @@ class DashScopeRealtimeAdapter:
             if text:
                 turn_id = event.get("response_id")
                 self._emit(runtime, "assistant.transcript.done", text=text, turnId=turn_id)
-                kind = "interviewer.replied" if runtime.response_purpose == "exchange" else "interviewer.question"
-                self._emit(runtime, kind, text=text, turnId=turn_id)
+                if runtime.response_purpose != "introduction":
+                    kind = "interviewer.replied" if runtime.response_purpose == "exchange" else "interviewer.question"
+                    self._emit(runtime, kind, text=text, turnId=turn_id)
 
         elif event_type == "response.audio_transcript.delta" and not runtime.interrupted:
             if delta := event.get("delta"):
@@ -190,6 +207,8 @@ class DashScopeRealtimeAdapter:
             runtime.response_idle.set()
             if runtime.response_purpose == "exchange":
                 self._emit(runtime, "assistant.exchange.done")
+            elif runtime.response_purpose == "introduction" and not runtime.interrupted:
+                self._emit(runtime, "interviewer.introduction")
             self._set_phase(runtime, RoomPhase.LISTENING)
             response = event.get("response") or {}
             if response.get("status") == "failed":
@@ -199,22 +218,19 @@ class DashScopeRealtimeAdapter:
         elif event_type == "conversation.item.input_audio_transcription.delta":
             text = str(event.get("text") or "") + str(event.get("stash") or "")
             if text:
+                if runtime.introduction:
+                    text = runtime.introduction.transcript(text)
                 self._emit(runtime, "transcript.partial", text=text, turnId=event.get("item_id"))
 
         elif event_type == "conversation.item.input_audio_transcription.completed":
             item_id = event.get("item_id")
             if not item_id or item_id != runtime.transcript_item_id:
                 runtime.transcript_item_id = item_id
-                runtime.awaiting_transcript = False
                 text = str(event.get("transcript") or "").strip()
-                self._emit(runtime, "transcript.final", turnId=item_id, text=text)
-                self._set_phase(runtime, RoomPhase.THINKING if text else RoomPhase.LISTENING)
+                self._receive_transcription(runtime, text, item_id)
 
         elif event_type == "conversation.item.input_audio_transcription.failed":
-            runtime.awaiting_transcript = False
-            self._set_phase(runtime, RoomPhase.LISTENING)
-            self._emit(runtime, "transcript.final", text="", failed=True)
-            self._emit(runtime, "provider.error", message=self._error_message(event), retryable=True)
+            self._receive_transcription(runtime, error=self._error_message(event))
 
         elif event_type == "error":
             error = event.get("error") or {}
@@ -223,7 +239,82 @@ class DashScopeRealtimeAdapter:
             if error.get("param") == "response.create":
                 runtime.response_idle.set()
                 self._set_phase(runtime, RoomPhase.LISTENING)
+                if runtime.response_purpose == "introduction":
+                    self._emit(runtime, "interviewer.introduction")
             self._emit(runtime, "provider.error", message=self._error_message(event), retryable=True)
+
+    def _receive_transcription(
+        self, runtime: SessionRuntime, text: str = "", item_id: str | None = None, error: str | None = None,
+    ) -> None:
+        capture = runtime.introduction
+        if capture is not None:
+            capture.error = capture.error or error
+            segment = capture.pending_segment
+            if segment is not None and not segment.done():
+                if text:
+                    capture.parts.append(text)
+                    self._emit(runtime, "transcript.partial", text=capture.transcript(), turnId=item_id)
+                segment.set_result(None)
+                return
+            text = capture.transcript(text)
+            error = capture.error
+            runtime.introduction = None
+
+        runtime.awaiting_transcript = False
+        if error:
+            self._set_phase(runtime, RoomPhase.LISTENING)
+            self._emit(runtime, "transcript.final", text="", failed=True)
+            self._emit(runtime, "provider.error", message=error, retryable=True)
+        else:
+            self._emit(runtime, "transcript.final", turnId=item_id, text=text)
+            self._set_phase(runtime, RoomPhase.THINKING if text else RoomPhase.LISTENING)
+
+    async def _wait_for_introduction_segment(self, runtime: SessionRuntime, capture: IntroductionCapture) -> bool:
+        if capture.pending_segment is None:
+            return True
+        try:
+            await asyncio.wait_for(capture.pending_segment, timeout=20)
+            return True
+        except asyncio.TimeoutError:
+            self._emit(runtime, "provider.error", message="自我介绍转写超时，请重新连接房间后重试。", retryable=True, fatal=True)
+            return False
+        finally:
+            capture.pending_segment = None
+
+    async def _append_introduction_audio(self, runtime: SessionRuntime, pcm: bytes) -> None:
+        capture = runtime.introduction = runtime.introduction or IntroductionCapture()
+        while pcm:
+            space = INTRODUCTION_SEGMENT_BYTES - capture.buffered_bytes
+            chunk, pcm = pcm[:space], pcm[space:]
+            await self._send(runtime.socket, "input_audio_buffer.append", audio=base64.b64encode(chunk).decode("ascii"))
+            capture.buffered_bytes += len(chunk)
+            runtime.audio.add(chunk)
+            pause = capture.buffered_bytes >= INTRODUCTION_PAUSE_BYTES and runtime.audio.quiet_frames >= 8
+            if capture.buffered_bytes == INTRODUCTION_SEGMENT_BYTES or pause:
+                if not await self._wait_for_introduction_segment(runtime, capture):
+                    return
+                capture.pending_segment = asyncio.get_running_loop().create_future()
+                capture.buffered_bytes = 0
+                await self._send(runtime.socket, "input_audio_buffer.commit")
+
+    async def _cancel_response(self, runtime: SessionRuntime) -> None:
+        if not runtime.response_idle.is_set() and not runtime.interrupted:
+            runtime.interrupted = True
+            await self._send(runtime.socket, "response.cancel")
+
+    async def skip_introduction(self, session_id: str) -> bool:
+        runtime = self.sessions[session_id]
+        await self._cancel_response(runtime)
+        capture = runtime.introduction
+        if capture is not None:
+            if capture.buffered_bytes:
+                await self._send(runtime.socket, "input_audio_buffer.clear")
+            # 等待已经提交的分段完成，避免它的转写进入第一道正式题。
+            if not await self._wait_for_introduction_segment(runtime, capture):
+                return False
+        runtime.introduction = None
+        runtime.audio = AudioMeter()
+        return True
 
     async def handle_client_event(self, event: dict[str, Any]) -> None:
         session_id = event["sessionId"]
@@ -239,8 +330,13 @@ class DashScopeRealtimeAdapter:
             if len(pcm) % 2:
                 raise RealtimeError("录音分片需要为 16 位 PCM。")
             if pcm:
-                await self._send(runtime.socket, "input_audio_buffer.append", audio=audio)
-                runtime.audio.add(pcm)
+                if runtime.response_purpose == "introduction":
+                    if runtime.awaiting_transcript:
+                        return
+                    await self._append_introduction_audio(runtime, pcm)
+                else:
+                    await self._send(runtime.socket, "input_audio_buffer.append", audio=audio)
+                    runtime.audio.add(pcm)
                 if runtime.response_idle.is_set():
                     self._set_phase(runtime, RoomPhase.TRANSCRIBING)
 
@@ -248,24 +344,33 @@ class DashScopeRealtimeAdapter:
             if runtime.awaiting_transcript:
                 raise RealtimeError("上一段回答仍在转写，请稍等片刻。")
             # 百炼提交音频要求至少 100 ms 的 16 kHz、16 bit 单声道 PCM。
-            if runtime.audio.total_bytes < 3200:
+            if runtime.audio.total_bytes < MIN_AUDIO_BYTES:
                 if runtime.audio.total_bytes:
                     await self._send(runtime.socket, "input_audio_buffer.clear")
                 runtime.audio = AudioMeter()
+                runtime.introduction = None
                 self._set_phase(runtime, RoomPhase.LISTENING)
-                raise RealtimeError("录音太短，请重新点击「开始回答」后再说一遍。")
+                raise RealtimeError("录音太短，请重新录一遍。")
+            capture = runtime.introduction
+            if capture is not None and not await self._wait_for_introduction_segment(runtime, capture):
+                return
             runtime.awaiting_transcript = True
             self._emit(runtime, "answer.committed", audioMetrics=runtime.audio.metrics().model_dump())
             runtime.audio = AudioMeter()
             self._set_phase(runtime, RoomPhase.THINKING)
+            if capture is not None:
+                if not capture.buffered_bytes:
+                    self._receive_transcription(runtime)
+                    return
+                if capture.buffered_bytes < MIN_AUDIO_BYTES:
+                    padding = base64.b64encode(bytes(MIN_AUDIO_BYTES - capture.buffered_bytes)).decode("ascii")
+                    await self._send(runtime.socket, "input_audio_buffer.append", audio=padding)
             await self._send(runtime.socket, "input_audio_buffer.commit")
 
         elif event_type == "assistant.interrupt":
             automatic = event.get("reason") == "speech_detected"
             # 保留已上传的候选人音频。后续提交时仍可完整转写。
-            if not runtime.response_idle.is_set() and not runtime.interrupted:
-                runtime.interrupted = True
-                await self._send(runtime.socket, "response.cancel")
+            await self._cancel_response(runtime)
             self._emit(
                 runtime,
                 "interrupt.confirmed",

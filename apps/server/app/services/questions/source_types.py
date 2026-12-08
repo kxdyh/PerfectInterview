@@ -14,7 +14,7 @@ DEV = "dev.to"
 LANGCHAIN_FORUM = "forum.langchain.com"
 GITHUB_RAW = "raw.githubusercontent.com"
 
-SourceKind = Literal["interview", "archive", "discussion"]
+SourceKind = Literal["interview", "archive", "discussion", "technical"]
 COMMUNITIES = {
     NOWCODER: ("牛客网", r"/(?:discuss/\d+|feed/main/detail/[0-9a-f]{32})"),
     JUEJIN: ("掘金", r"/post/\d+"),

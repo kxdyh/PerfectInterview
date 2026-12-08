@@ -3,14 +3,15 @@ import { $, currentSession, list, quotes, request, scoreBars, sessionAPI, status
 const id = currentSession(true);
 const note = $("report-status");
 
-function showTurns(turns) {
+function showTurns(turns, introduction) {
   const listElement = $("recap");
   const reviewed = turns.filter((turn) => turn.answer || turn.community_source || turn.exchanges?.some((event) => event.intent === "probe"));
   listElement.replaceChildren(...reviewed.map((turn) => {
     const details = document.createElement("details");
     details.className = "recap-entry";
     const title = document.createElement("summary");
-    title.textContent = "第 " + turn.turn_index + " 题　" + turn.question;
+    const stage = turn.stage === "technical" ? "技术面试" : "项目追问";
+    title.textContent = stage + " · 第 " + turn.turn_index + " 题　" + turn.question;
     const reply = document.createElement("p");
     const parts = (turn.exchanges || []).filter((event) => event.intent === "probe");
     reply.textContent = turn.answer || parts.map(({ candidate }) => candidate).join("\n") || "尚未作答。";
@@ -30,7 +31,7 @@ function showTurns(turns) {
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.textContent = source.platform + " · " + source.title;
-      attribution.append("参考面经　", link);
+      attribution.append(turn.stage === "technical" ? "参考八股　" : "参考面经　", link);
       details.append(attribution);
     }
     if (turn.score_card) {
@@ -49,8 +50,18 @@ function showTurns(turns) {
     }
     return details;
   }));
-  if (reviewed.length) listElement.firstElementChild.open = true;
-  else listElement.textContent = "完成一轮回答后，这里会保留题目和转写。";
+  if (introduction?.answer) {
+    const details = document.createElement("details");
+    details.className = "recap-entry";
+    const title = document.createElement("summary");
+    title.textContent = "自我介绍";
+    const reply = document.createElement("p");
+    reply.textContent = introduction.answer;
+    details.append(title, reply);
+    listElement.prepend(details);
+  }
+  if (listElement.firstElementChild) listElement.firstElementChild.open = true;
+  else listElement.textContent = "提交自我介绍或回答后，这里会保留转写。";
 }
 
 async function loadReport() {
@@ -74,7 +85,7 @@ async function loadReport() {
     list($("weaknesses"), [...new Set([...(data.weaknesses || []), ...(data.follow_up_suggestions || [])])], "暂无需要复练的记录。");
     $("report-example").textContent = data.improved_answer_example || "";
     $("example-section").hidden = !data.improved_answer_example;
-    showTurns(session.turns || []);
+    showTurns(session.turns || [], session.introduction);
     $("report-content").hidden = false;
     status(note);
     if (data.assessed_count < data.answered_count) {

@@ -7,8 +7,9 @@ const syncStatus = $("automation-status");
 const enabled = $("auto-sync-enabled");
 const time = $("sync-time");
 const sync = $("sync-bank-now");
+const syncCategory = $("sync-category");
 const add = $("add-community-tag");
-const suggestions = ["后端", "前端", "AI", "LangGraph", "LangChain", "FastAPI", "Redis", "RAG", "MySQL", "C++", "数据"];
+const suggestions = ["后端", "前端", "AI", "LangGraph", "LangChain", "RAG", "Python", "Java", "Redis", "MySQL", "Go", "C++", "数据"];
 let refreshTimer;
 let saving = false;
 let questionCount;
@@ -89,10 +90,11 @@ function renderAutomation(config, lastSync, progress) {
   }
   time.disabled = !enabled.checked;
   sync.disabled = config.running;
+  syncCategory.disabled = config.running;
   sync.textContent = config.running ? "正在采集…" : "立即采集";
   renderSources(config.running && progress ? progress : lastSync, config.running);
   if (config.running) {
-    status(syncStatus, progress ? `已读 ${progress.scanned} 页，新增 ${progress.inserted} 题。正在继续采集…` : "正在查找近一年的公开页面…");
+    status(syncStatus, progress ? `已读 ${progress.scanned} 页，新增 ${progress.inserted} 题。正在继续采集…` : "正在读取公开来源…");
     return;
   }
   const upcoming = config.nextRunAt ? "下次 " + printDate(config.nextRunAt) : "每日采集已关闭。";
@@ -106,9 +108,11 @@ async function refresh() {
   try {
     const bank = await request(path);
     $("bank-count").textContent = `${bank.questions} 道`;
+    $("bank-interview-count").textContent = `${bank.questionCounts.interview} 道`;
+    $("bank-technical-count").textContent = `${bank.questionCounts.technical} 道`;
     $("bank-posts").textContent = `${bank.posts} 篇`;
     $("bank-updated").textContent = bank.lastSync ? printDate(bank.lastSync.finishedAt) : "等待首次更新";
-    list($("bank-platforms"), bank.platforms.map(({ name, questions }) => `${name} · ${questions} 道`), "等待采集公开面经。");
+    list($("bank-platforms"), bank.platforms.map(({ name, questions }) => `${name} · ${questions} 道`), "等待首次采集。");
     if (tagInput) {
       renderTags(bank.tags || []);
       renderAutomation(bank.automation, bank.lastSync, bank.syncProgress);
@@ -170,7 +174,8 @@ if (tagInput) {
   sync.addEventListener("click", async () => {
     sync.disabled = true;
     try {
-      await request(path + "/sync", { method: "POST" });
+      const filter = syncCategory.value ? "?category=" + encodeURIComponent(syncCategory.value) : "";
+      await request(path + "/sync" + filter, { method: "POST" });
       await refresh();
     } catch (error) {
       status(syncStatus, error.message, "error");

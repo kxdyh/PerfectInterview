@@ -72,6 +72,7 @@ class ResumeProfile(BaseModel):
     summary: str
     strengths: list[str] = Field(default_factory=list)
     projects: list[ResumeProject] = Field(default_factory=list)
+    technical_stack: list[str] | None = None
 
 
 class JobProfile(BaseModel):
@@ -84,6 +85,7 @@ class JobProfile(BaseModel):
     seniority: Literal["intern", "junior", "middle", "senior"] = "junior"
     keywords: list[str] = Field(default_factory=list)
     focus_areas: list[str] = Field(default_factory=list)
+    technical_stack: list[str] | None = None
 
 
 class EvaluationEvidence(BaseModel):
@@ -108,6 +110,13 @@ class CommunityQuestionSource(BaseModel):
     difficulty: Literal["basic", "applied", "advanced"]
 
 
+class TechnicalQuestion(BaseModel):
+    topic: str
+    text: str
+    source: CommunityQuestionSource | None = None
+
+
+QuestionStage = Literal["technical", "project"]
 ConversationIntent = Literal["greeting", "audio_check", "think", "repeat", "clarify", "unclear", "probe"]
 
 
@@ -151,6 +160,7 @@ class InterviewTurn(BaseModel):
     turn_id: str
     turn_index: int
     question: str
+    stage: QuestionStage = "project"
     answer: str | None = None
     follow_up_reason: str | None = None
     score_card: ScoreCard | None = None
@@ -171,6 +181,15 @@ class OpeningQuestion(BaseModel):
     context: str = ""
 
 
+class SelfIntroduction(BaseModel):
+    prompt: str = (
+        "你好，欢迎参加今天的面试。我们先用一到两分钟做个自我介绍吧。"
+        "可以聊聊你的相关经历，以及你在代表性项目里负责的工作。"
+    )
+    answer: str | None = None
+    skipped: bool = False
+
+
 class InterviewSessionSnapshot(BaseModel):
     """
     整场会话在内存中的快照。
@@ -186,10 +205,25 @@ class InterviewSessionSnapshot(BaseModel):
     job_profile: JobProfile | None = None
     current_turn: InterviewTurn | None = None
     turns: list[InterviewTurn] = Field(default_factory=list)
+    introduction: SelfIntroduction | None = None
+    technical_questions: list[TechnicalQuestion] | None = Field(default=None, exclude=True)
     opening_question: OpeningQuestion | None = Field(default=None, exclude=True)
 
     # 防止同一段最终转写被重复触发评分闭环。
     last_processed_transcript: str | None = None
+
+    @property
+    def awaiting_introduction(self) -> bool:
+        introduction = self.introduction
+        return (
+            self.current_turn is None
+            and not self.turns
+            and not (introduction and (introduction.answer or introduction.skipped))
+        )
+
+    @property
+    def project_turns(self) -> list[InterviewTurn]:
+        return [turn for turn in self.turns if turn.stage == "project"]
 
 
 class CreateSessionRequest(BaseModel):

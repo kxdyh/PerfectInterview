@@ -141,6 +141,7 @@ $("setup-form").addEventListener("submit", async (event) => {
         seniority: seniority.value || source?.seniority || "junior",
         keywords: source?.keywords || [],
         focus_areas: source?.focus_areas || [],
+        technical_stack: source?.technical_stack ?? null,
       } : null,
     }));
     rememberSession(sessionId);
