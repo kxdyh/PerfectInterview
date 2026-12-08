@@ -60,21 +60,13 @@ class CommunitySources:
         }
 
     async def read(self, candidate: Candidate, tags: tuple[str, ...], since: date) -> Page:
-        raw = await self.download(candidate.url, 1_600_000, entry_point=False)
-        title, text, article_date = page_content(raw, candidate.host)
-        published = article_date or publication_date(candidate.published_on)
-        title = clean_text(title or candidate.title).replace("_牛客网", "").removesuffix(" - 掘金")[:180]
-        if not title:
-            raise SourceError("公开页面没有返回可读标题。", retry=False)
+        raw, title, text, published = await self._read_article(candidate)
         scope = title + "\n" + candidate.scope if candidate.scope else title
         recent = published is not None and since <= published <= date.today()
         excerpt = extract_excerpt(scope, text, tags, candidate.discussion, title) if recent else ""
         fallback_read = False
         if recent and not excerpt and not SPAM_TITLE.search(title):
-            try:
-                recovered = await asyncio.to_thread(extract, raw, favor_precision=True, include_comments=False)
-            except (LxmlError, ValueError):
-                recovered = None
+            recovered = await self._recover_article(raw)
             if recovered:
                 excerpt = extract_excerpt(scope, recovered, tags, candidate.discussion, title)
                 fallback_read = bool(excerpt)
@@ -89,6 +81,33 @@ class CommunitySources:
             kind = "interview" if interview else "discussion"
         source = SourceArticle(candidate.url, title, candidate.platform, kind, published.isoformat() if published else None)
         return Page(source, excerpt, scope if recent else "", fallback_read)
+
+    async def read_technical(self, candidate: Candidate) -> Page:
+        raw, title, text, published = await self._read_article(candidate)
+        fallback_read = False
+        if len(text.strip()) < 350 and not SPAM_TITLE.search(title):
+            recovered = await self._recover_article(raw)
+            if recovered and len(recovered) > len(text):
+                text, fallback_read = recovered, True
+        if not text.strip():
+            raise SourceError("公开页面没有返回可读正文或摘要。", retry=False)
+        source = SourceArticle(candidate.url, title, candidate.platform, published_on=published.isoformat() if published else None)
+        return Page(source, text[:65_000], title, fallback_read)
+
+    async def _read_article(self, candidate: Candidate) -> tuple[str, str, str, date | None]:
+        raw = await self.download(candidate.url, 1_600_000, entry_point=False)
+        title, text, article_date = page_content(raw, candidate.host)
+        title = clean_text(title or candidate.title).replace("_牛客网", "").removesuffix(" - 掘金")[:180]
+        if not title:
+            raise SourceError("公开页面没有返回可读标题。", retry=False)
+        return raw, title, text, article_date or publication_date(candidate.published_on)
+
+    @staticmethod
+    async def _recover_article(raw: str) -> str | None:
+        try:
+            return await asyncio.to_thread(extract, raw, favor_precision=True, include_comments=False)
+        except (LxmlError, ValueError):
+            return None
 
     async def download(self, url: str, size: int, *, entry_point: bool = True) -> str:
         parsed = urlsplit(url)

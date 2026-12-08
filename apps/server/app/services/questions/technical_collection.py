@@ -1,14 +1,19 @@
+import asyncio
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from datetime import date
+from hashlib import sha256
 from urllib.parse import quote
 
 from app.services.questions.bank import CommunityQuestion, Difficulty, QuestionBank, SourceArticle, compact
-from app.services.questions.collector import CommunitySources, SourceError
-from app.services.questions.discovery import SourceCoverage
-from app.services.questions.source_types import GITHUB_RAW
+from app.services.questions.collector import (
+    INTERVIEW_ARCHIVE, INTERVIEW_TITLE, SPAM_TITLE, CommunitySources, Page, SourceError, clean_text,
+)
+from app.services.questions.discovery import Discovery, SourceCoverage
+from app.services.questions.source_types import CNBLOGS, GITHUB_RAW, LANGCHAIN_FORUM, NOWCODER, Candidate
 from app.services.questions.technologies import known_technologies
-from app.services.questions.topics import DOMAIN_NAMES
+from app.services.questions.topics import DOMAIN_NAMES, collection_topics, role_domain, topics_in
 
 
 @dataclass(frozen=True)
@@ -109,6 +114,54 @@ _NEEDS_CONTEXT = re.compile(
     r"(?:你的|你们的).{0,10}(?:项目|系统)|你(?:是否|曾经)遇到|"
     r"\b(?:the following (?:code|example)|the code above|the output of)\b", re.I,
 )
+_TECHNICAL_SOURCE = re.compile(r"八股|高频题|技术问答|\b(?:faq|technical questions)\b", re.I)
+_STEM_PREFIX = re.compile(
+    r"^(?:(?:第\s*)?[（(]?\d{1,3}(?:[.．]\d{1,3})*(?:\s*题|[、.．)）:：]|\s+|(?=[\u3400-\u9fff]))"
+    r"|(?:Q(?:uestion)?|问|问题)\s*\d{0,3}\s*[:：]"
+    r"|(?:[一二三四五初复终]\s*面|技术面|基础层|进阶层)\s*[:：])\s*", re.I,
+)
+_STEM_CUE = re.compile(
+    r"什么(?:是|叫|区别|作用|情况|用|原理|关系|条件)|为什么|为何|如何|怎样|怎么|哪些|有何|"
+    r"^(?:请)?(?:简述|解释|说说|谈谈|对比|描述)|"
+    r"^(?:what|why|how|when|where|which|can|does|do|explain|compare|describe|define)\b",
+    re.I,
+)
+_STEM_FRAGMENT = re.compile(r"(?:原理|机制|区别|作用|优缺点|实现方式|执行流程|应用场景)$")
+_NON_TECHNICAL = re.compile(
+    r"^(?:答案|解答|参考|答[:：]|answer\b|solution\b|那|比如|关于它|有没有|有无|了解过|用过|遇到过)|"
+    r"(?:自我介绍|到岗|薪资|面试建议|职业规划|接到\s*offer|候选人|你|我们|我当时|自己的|自己做|平时|"
+    r"这个|这些|这几个|这种|这一种|上述|上面|下面|下图|它的?|有没有(?:做|使用|尝试|遇到|了解)|"
+    r"面试官(?:问|追问)|面试(?:会问|考什么|最怕)|反问|真高频|原题|前面提到|"
+    r"小伙伴|被问到|接下来.{0,8}解答|资料包含|点击.{0,15}(?:获取|领取)|"
+    r"推荐.{0,12}(?:资源|资料|课程)|加群|扫码)|"
+    r"\b(?:your|you use|have you|in the (?:previous|above) question|is this a good interview)\b",
+    re.I,
+)
+_CONCEPT_TECHNOLOGY = {
+    "Redis 持久化": "Redis",
+    "缓存穿透与击穿": "Redis",
+    "数据库事务隔离": "SQL",
+    "数据库索引": "SQL",
+    "Java 线程池": "Java",
+    "JavaScript 事件循环": "JavaScript",
+    "RAG 检索": "RAG",
+    "Transformer 注意力": "Transformer",
+    "大模型训练": "LLM",
+    "LLM 推理": "LLM",
+    "大模型评测": "LLM",
+    "大语言模型": "LLM",
+    "Agent 工具调用": "Agent",
+    "TCP 与网络": "TCP",
+}
+_TECHNOLOGY_DOMAINS = {
+    **dict.fromkeys(("LangChain4j", "MCP", "Dify", "AutoGen", "CrewAI", "PyTorch", "LLM", "Transformer"), "ai"),
+    **dict.fromkeys(("Go", "JVM", "Django", "Flask", "Rust", "C#", ".NET", "SQLite", "MongoDB",
+                     "Kafka", "RabbitMQ", "RocketMQ", "Redis", "PostgreSQL", "MySQL"), "backend"),
+    **dict.fromkeys(("Node.js", "TypeScript", "CSS"), "frontend"),
+    **dict.fromkeys(("Docker", "Kubernetes", "Git", "Linux", "HTTP", "TCP"), "infra"),
+    **dict.fromkeys(("Flink", "Spark", "SQL"), "data"),
+}
+_DATABASE_TECHNOLOGIES = {"MySQL", "PostgreSQL", "SQLite", "MongoDB", "Redis", "SQL"}
 
 
 def document_headings(raw: str, rst: bool) -> Iterator[str]:
@@ -154,6 +207,153 @@ def extract_technical_questions(document: TechnicalDocument, raw: str) -> list[C
             seen.add(key)
             questions.append(CommunityQuestion(question, document.topic, document.domain, document.difficulty))
     return questions
+
+
+def extract_community_questions(page: Page, tags: tuple[str, ...]) -> list[CommunityQuestion]:
+    title = page.source.title
+    if SPAM_TITLE.search(title) or not (
+        INTERVIEW_TITLE.search(title) or _TECHNICAL_SOURCE.search(title) or INTERVIEW_TITLE.search(page.excerpt[:400])
+    ):
+        return []
+    tag_technologies = set(known_technologies("\n".join(tags)))
+    tag_names = {tag.casefold() for tag in tags}
+    if "数据库" in tag_names:
+        tag_technologies.update(_DATABASE_TECHNOLOGIES)
+    questions = []
+    seen = set()
+    for line in [title, *page.excerpt.splitlines()]:
+        line = clean_text(line).lstrip("#>+-* \x60")
+        for part in re.split(r"(?<=[？?])", line):
+            stem = _STEM_PREFIX.sub("", part.strip(" \x60“”\"'。；;")).strip()
+            if not 6 <= len(stem) <= 145 or _NEEDS_CONTEXT.search(stem) or _NON_TECHNICAL.search(stem):
+                continue
+            is_question = stem.endswith(("？", "?")) or _STEM_CUE.search(stem)
+            if not is_question and not _STEM_FRAGMENT.search(stem):
+                continue
+            explicit_topics = known_technologies(stem)
+            concepts = topics_in(stem)
+            names = explicit_topics or list(dict.fromkeys(
+                _CONCEPT_TECHNOLOGY[concept.label] for concept in concepts if concept.label in _CONCEPT_TECHNOLOGY
+            ))
+            for topic in names:
+                domain = _TECHNOLOGY_DOMAINS.get(topic) or next(
+                    (concept.domain for concept in topics_in(topic)), role_domain(topic) or "general",
+                )
+                if tags and not (
+                    topic in tag_technologies or tag_names.intersection((domain, DOMAIN_NAMES[domain].casefold()))
+                    or collection_topics(topic, stem, tags)
+                ):
+                    continue
+                question = stem.rstrip("。!！?？")
+                if not explicit_topics and topic == "LLM":
+                    question = f"大模型中，{question}"
+                elif not explicit_topics:
+                    question = f"{topic} 中，{question}"
+                question += "？" if is_question else "是什么？"
+                key = compact(question)
+                if key not in seen:
+                    seen.add(key)
+                    difficulty: Difficulty = "applied" if re.search(r"优化|选型|调优|权衡|trade.off|tuning", question, re.I) else "basic"
+                    questions.append(CommunityQuestion(question, topic, domain, difficulty))
+                break
+    return questions
+
+
+class TechnicalDiscovery(Discovery):
+    async def discover(self) -> None:
+        terms = self.tags or ("大模型", "后端", "前端", "数据库", "计算机网络")
+        terms = tuple(dict.fromkeys("大模型" if term.casefold() == "ai" else term for term in terms))
+        page_limit = 2 if len(terms) <= 6 else 1
+        await asyncio.gather(
+            self.archives(False),
+            self.nowcoder_recommendations(False, page_limit=2),
+            self.juejin(),
+            *(self.segmentfault(term, page_limit=page_limit, interview_questions=True) for term in terms),
+            *(self.cnblogs(category, page_limit=2) for category in ("ai", "python")),
+            *(self.csdn(category) for category in ("ai", "python", "backend")),
+            *(self.dev(tag, page_limit=2, top_days=1460) for tag in ("interview", "interviewquestions")),
+        )
+
+    def push(self, candidates: list[Candidate]) -> None:
+        interview_pages = []
+        for candidate in candidates:
+            title = candidate.title
+            if candidate.host == LANGCHAIN_FORUM or SPAM_TITLE.search(title):
+                continue
+            is_question_list = INTERVIEW_ARCHIVE.search(title) or _TECHNICAL_SOURCE.search(title)
+            if is_question_list:
+                candidate = replace(candidate, priority=min(10, candidate.priority))
+            if not title or is_question_list or INTERVIEW_TITLE.search(title):
+                interview_pages.append(candidate)
+        super().push(interview_pages)
+
+
+async def collect_technical_communities(
+    sources: CommunitySources, bank: QuestionBank, tags: tuple[str, ...], *,
+    limit: int, recheck: bool, on_progress: Callable[[list[SourceCoverage]], None],
+) -> list[SourceCoverage]:
+    key_material = "technical-community-v1\n" + "\n".join(tag.casefold() for tag in tags)
+    filter_key = sha256(key_material.encode()).hexdigest()[:16]
+    if recheck:
+        bank.recheck(filter_key)
+    available = asyncio.Event()
+
+    def enqueue(pages: list[Candidate]) -> None:
+        bank.enqueue(filter_key, pages)
+        available.set()
+
+    discovery = TechnicalDiscovery(sources, tags, date.min, enqueue)
+    discovery.report(CNBLOGS).entry = "公开分类和已收录面经"
+    discovery.report(NOWCODER).entry = "公开推荐、面经索引和已收录面经"
+    discovery.push(bank.imported_interview_candidates())
+
+    def reports() -> list[SourceCoverage]:
+        pending = bank.pending_counts(filter_key)
+        for entry in discovery.coverage.values():
+            entry.pending = pending.get(entry.name, 0)
+        return [entry for entry in discovery.coverage.values() if entry.indexes or entry.discovered or entry.note or entry.pending]
+
+    async def collect(candidate: Candidate) -> None:
+        report = discovery.coverage[candidate.platform]
+        try:
+            page = await sources.read_technical(candidate)
+        except SourceError as exc:
+            report.failed += 1
+            report.note = report.note or str(exc)
+            if exc.retry_at:
+                report.cooldown_until = exc.retry_at.isoformat()
+            bank.mark_collected(filter_key, candidate.url, retry=exc.retry, retry_at=exc.retry_at)
+            return
+        report.read += 1
+        report.fallback_read += int(page.fallback_read)
+        questions = extract_community_questions(page, tags)
+        report.matched += bool(questions)
+        report.inserted += bank.save(
+            page.source, "imported" if questions else "filtered", questions, filter_key, category="technical",
+        )
+
+    on_progress(reports())
+    discovery_task = asyncio.create_task(discovery.discover())
+    discovery_task.add_done_callback(lambda _: available.set())
+    try:
+        attempted = 0
+        while attempted < limit:
+            available.clear()
+            batch = bank.pending(filter_key, set(sources.stopped), min(12, limit - attempted))
+            if batch:
+                await asyncio.gather(*(collect(candidate) for candidate in batch))
+                attempted += len(batch)
+                on_progress(reports())
+            elif discovery_task.done():
+                break
+            else:
+                await available.wait()
+        await discovery_task
+    finally:
+        if not discovery_task.done():
+            discovery_task.cancel()
+            await asyncio.gather(discovery_task, return_exceptions=True)
+    return reports()
 
 
 async def collect_technical_documents(

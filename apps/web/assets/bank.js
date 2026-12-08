@@ -58,7 +58,7 @@ function renderSources(run, running) {
     const row = document.createElement("li");
     const heading = document.createElement("strong");
     const metrics = document.createElement("p");
-    heading.textContent = source.name;
+    heading.textContent = source.name + (source.category === "technical" ? " · 八股" : "");
     metrics.textContent = source.indexes || source.discovered || source.read || source.failed || source.pending
       ? `索引 ${source.indexes} · 候选 ${source.discovered} · 已读 ${source.read} · 入库 ${source.inserted}`
       : "本轮未发现公开候选";

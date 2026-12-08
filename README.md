@@ -31,8 +31,9 @@
 首次启动会在 `data/interview-bank.sqlite3` 初始化题库。旧版题库升级时，原有收录归入面经。网页「题库采集」可用同一组标签更新两类题目，也可以只采集八股。服务运行时的每日同步会按标签采集两类题目。
 
 - 面经采集近一年的公开文章和讨论，使用百炼提炼考点，保存题文、考点、难度和来源链接。
-- 八股采集从公开题集和官方文档的问答标题或知识点提取题干，保存来源链接和许可标识。可单独运行 `python apps/server/sync_interview_bank.py --category technical`，这个采集入口可直接读取公开来源。
-- 初始来源包括 JavaGuide、Front End Interview Handbook、Go 和 Python 官方 FAQ、LangChain 文档，以及微软的 RAG 教程。各题链接指向对应原文，来源资料遵循各自许可。
+- 八股采集复用牛客、思否、掘金、博客园、CSDN、DEV 的公开索引，并回访题库中已收录的面经。根据标签筛选正文里可独立作答的技术题，记录原帖链接。经典题可从较早的社区文章中收录。
+- 开源题集和官方文档补充八股，包括 JavaGuide、Front End Interview Handbook、Go 和 Python 官方 FAQ、LangChain 文档及微软的 RAG 教程。各题链接指向原文，来源资料遵循各自许可。
+- 单独运行 `python apps/server/sync_interview_bank.py --category technical` 可采集八股。每次最多回访 72 个社区候选页面，未处理的来源留到下次，`--limit` 可调整回访上限。
 
 两类采集均只入库题文与来源信息。题库页面可按题型、领域和难度筛选。
 

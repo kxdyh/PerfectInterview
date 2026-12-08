@@ -5,7 +5,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
-from itertools import count
+from itertools import count, islice
 from urllib.parse import quote, urlencode, urljoin
 from xml.etree import ElementTree
 
@@ -92,6 +92,8 @@ class Discovery:
             result = await self.sources.download(f"https://{host}{path}", size)
         except SourceError as exc:
             report.note = str(exc)
+            if exc.retry_at:
+                report.cooldown_until = exc.retry_at.isoformat()
             return ""
         report.indexes += 1
         return result
@@ -150,10 +152,10 @@ class Discovery:
                         pages.append(candidate)
             self.push(pages)
 
-    async def nowcoder_recommendations(self, discussion_only: bool) -> None:
+    async def nowcoder_recommendations(self, discussion_only: bool, *, page_limit: int | None = None) -> None:
         base = f"https://{NOWCODER}"
         seen = set()
-        for page in count(1):
+        for page in islice(count(1), page_limit):
             path = f"/?type=recommend&page={page}"
             doc = self.html_index(await self.index(NOWCODER, path), NOWCODER)
             if doc is None:
@@ -212,11 +214,12 @@ class Discovery:
                     pages.append(candidate)
         self.push(pages)
 
-    async def segmentfault(self, term: str) -> None:
+    async def segmentfault(self, term: str, *, page_limit: int | None = None, interview_questions: bool = False) -> None:
         base = f"https://{SEGMENTFAULT}"
         seen = set()
-        for query in (f"{term} 面试", term):
-            for page in count(1):
+        queries = (f"{term} 面试题", f"{term} 八股") if interview_questions else (f"{term} 面试", term)
+        for query in queries:
+            for page in islice(count(1), page_limit):
                 parameters = {"q": query, **({"page": str(page)} if page > 1 else {})}
                 raw = await self.index(SEGMENTFAULT, "/search?" + urlencode(parameters))
                 doc = self.html_index(raw, SEGMENTFAULT)
@@ -238,10 +241,10 @@ class Discovery:
                 self.push(pages)
                 seen.update(links)
 
-    async def cnblogs(self, category: str) -> None:
+    async def cnblogs(self, category: str, *, page_limit: int | None = None) -> None:
         base = f"https://{CNBLOGS}"
         seen = set()
-        for page in count(1):
+        for page in islice(count(1), page_limit):
             path = f"/cate/{category}/" + (str(page) if page > 1 else "")
             doc = self.html_index(await self.index(CNBLOGS, path), CNBLOGS)
             if doc is None:
@@ -296,10 +299,10 @@ class Discovery:
             self.report(host).note = "公开列表未返回可读页面。"
             return None
 
-    async def dev(self, tag: str) -> None:
+    async def dev(self, tag: str, *, page_limit: int | None = None, top_days: int = 365) -> None:
         seen = set()
-        for page in count(1):
-            path = "/api/articles?" + urlencode({"tag": tag, "page": page, "top": 365, "per_page": 50})
+        for page in islice(count(1), page_limit):
+            path = "/api/articles?" + urlencode({"tag": tag, "page": page, "top": top_days, "per_page": 50})
             articles = self.json_index(await self.index(DEV, path), DEV)
             if not isinstance(articles, list) or not articles:
                 break

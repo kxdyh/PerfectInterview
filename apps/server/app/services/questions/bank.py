@@ -12,7 +12,7 @@ from typing import Literal
 from unicodedata import normalize
 
 from app.schemas.interview import CommunityQuestionSource, InterviewSessionSnapshot, ResumeProject, TechnicalQuestion
-from app.services.questions.source_types import Candidate, SourceKind
+from app.services.questions.source_types import Candidate, SourceKind, community_candidate
 from app.services.questions.topics import DOMAIN_NAMES, TOPICS, contains_keyword, role_domain, topics_in
 
 Difficulty = Literal["basic", "applied", "advanced"]
@@ -142,6 +142,7 @@ class QuestionBank:
             if "category" not in {column["name"] for column in db.execute("PRAGMA table_info(questions)")}:
                 db.execute("ALTER TABLE questions ADD COLUMN category TEXT NOT NULL DEFAULT 'interview'")
             db.execute("CREATE INDEX IF NOT EXISTS question_category_topic ON questions(category, topic)")
+            db.execute("CREATE INDEX IF NOT EXISTS question_source_category ON questions(source_url, category)")
             if "coverage" not in {column["name"] for column in db.execute("PRAGMA table_info(sync_runs)")}:
                 db.execute("ALTER TABLE sync_runs ADD COLUMN coverage TEXT NOT NULL DEFAULT '[]'")
             db.executemany(
@@ -247,7 +248,22 @@ class QuestionBank:
                 "SELECT platform, COUNT(*) FROM collection_queue WHERE filter_key=? AND handled=0 GROUP BY platform", (filter_key,)
             ).fetchall())
 
-    def save(self, source: SourceArticle, status: str, questions: list[CommunityQuestion], filter_key: str = "") -> int:
+    def imported_interview_candidates(self) -> list[Candidate]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """SELECT s.url, s.title, s.published_on FROM sources s
+                WHERE s.status='imported' AND s.kind IN ('interview', 'archive')
+                AND EXISTS (SELECT 1 FROM questions q WHERE q.source_url=s.url AND q.category='interview')
+                ORDER BY s.published_on DESC, s.url""",
+            ).fetchall()
+        return [candidate for row in rows if (candidate := community_candidate(
+            row["url"], title=row["title"], published_on=row["published_on"] or "", priority=16,
+        ))]
+
+    def save(
+        self, source: SourceArticle, status: str, questions: list[CommunityQuestion], filter_key: str = "",
+        *, category: QuestionCategory | None = None,
+    ) -> int:
         with closing(self._connect()) as db, db:
             db.execute(
                 """INSERT INTO sources (url, platform, title, status, read_at, filter_key, kind, published_on, license)
@@ -259,7 +275,7 @@ class QuestionBank:
                 status=CASE WHEN sources.status='imported' THEN sources.status ELSE excluded.status END""",
                 (source.url, source.platform, source.title, status, now(), filter_key, source.kind, source.published_on, source.license),
             )
-            category = "technical" if source.kind == "technical" else "interview"
+            category = category or ("technical" if source.kind == "technical" else "interview")
             count = 0
             for question in questions:
                 key = compact(question.text)
