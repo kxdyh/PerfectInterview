@@ -12,6 +12,7 @@ from typing import Literal
 from unicodedata import normalize
 
 from app.schemas.interview import CommunityQuestionSource, InterviewSessionSnapshot, ResumeProject, TechnicalQuestion
+from app.services.questions.question_text import clean_question_stem
 from app.services.questions.source_types import Candidate, SourceKind, community_candidate
 from app.services.questions.topics import DOMAIN_NAMES, TOPICS, contains_keyword, role_domain, topics_in
 
@@ -143,12 +144,31 @@ class QuestionBank:
                 db.execute("ALTER TABLE questions ADD COLUMN category TEXT NOT NULL DEFAULT 'interview'")
             db.execute("CREATE INDEX IF NOT EXISTS question_category_topic ON questions(category, topic)")
             db.execute("CREATE INDEX IF NOT EXISTS question_source_category ON questions(source_url, category)")
+            self._clean_legacy_technical_questions(db)
             if "coverage" not in {column["name"] for column in db.execute("PRAGMA table_info(sync_runs)")}:
                 db.execute("ALTER TABLE sync_runs ADD COLUMN coverage TEXT NOT NULL DEFAULT '[]'")
             db.executemany(
                 "INSERT OR IGNORE INTO automation_settings (key, value) VALUES (?, ?)",
                 (("enabled", "1"), ("daily_time", "08:30")),
             )
+
+    @staticmethod
+    def _clean_legacy_technical_questions(db: sqlite3.Connection) -> None:
+        rows = db.execute("SELECT id, text, topic FROM questions WHERE category='technical'").fetchall()
+        for row in rows:
+            text = clean_question_stem(row["text"])
+            if text == row["text"]:
+                continue
+            if len(text) < 6 or not text.endswith(("？", "?")):
+                db.execute("DELETE FROM questions WHERE id=?", (row["id"],))
+                continue
+            key = "technical:" + normalize("NFKC", row["topic"]).casefold() + ":" + compact(text)
+            question_id = sha256(key.encode("utf-8")).hexdigest()[:24]
+            duplicate = db.execute("SELECT id FROM questions WHERE id=?", (question_id,)).fetchone()
+            if duplicate and duplicate["id"] != row["id"]:
+                db.execute("DELETE FROM questions WHERE id=?", (row["id"],))
+            else:
+                db.execute("UPDATE questions SET id=?, text=? WHERE id=?", (question_id, text, row["id"]))
 
     def get_tags(self) -> list[str]:
         with closing(self._connect()) as db:
@@ -278,14 +298,17 @@ class QuestionBank:
             category = category or ("technical" if source.kind == "technical" else "interview")
             count = 0
             for question in questions:
-                key = compact(question.text)
+                text = clean_question_stem(question.text) if category == "technical" else question.text
+                if category == "technical" and (len(text) < 6 or not text.endswith(("？", "?"))):
+                    continue
+                key = compact(text)
                 if category == "technical":
                     key = "technical:" + normalize("NFKC", question.topic).casefold() + ":" + key
                 id_value = sha256(key.encode("utf-8")).hexdigest()[:24]
                 count += db.execute(
                     "INSERT OR IGNORE INTO questions (id, text, topic, domain, difficulty, source_url, category) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (id_value, question.text, question.topic, question.domain, question.difficulty, source.url, category),
+                    (id_value, text, question.topic, question.domain, question.difficulty, source.url, category),
                 ).rowcount
             db.execute("UPDATE collection_queue SET handled=1, retry_at=NULL WHERE filter_key=? AND url=?",
                        (filter_key, source.url))

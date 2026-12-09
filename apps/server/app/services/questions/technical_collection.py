@@ -10,10 +10,13 @@ from app.services.questions.bank import CommunityQuestion, Difficulty, QuestionB
 from app.services.questions.collector import (
     INTERVIEW_ARCHIVE, INTERVIEW_TITLE, SPAM_TITLE, CommunitySources, Page, SourceError, clean_text,
 )
+from app.services.questions.curation import curate
 from app.services.questions.discovery import Discovery, SourceCoverage
+from app.services.questions.question_text import clean_question_stem
 from app.services.questions.source_types import CNBLOGS, GITHUB_RAW, LANGCHAIN_FORUM, NOWCODER, Candidate
 from app.services.questions.technologies import known_technologies
-from app.services.questions.topics import DOMAIN_NAMES, collection_topics, role_domain, topics_in
+from app.services.questions.topics import DOMAIN_NAMES, collection_topics, role_domain, topic_by_tag, topics_in
+from app.services.qwen.dashscope_client import DashScopeClient, ModelError
 
 
 @dataclass(frozen=True)
@@ -224,14 +227,15 @@ def extract_community_questions(page: Page, tags: tuple[str, ...]) -> list[Commu
     for line in [title, *page.excerpt.splitlines()]:
         line = clean_text(line).lstrip("#>+-* \x60")
         for part in re.split(r"(?<=[？?])", line):
-            stem = _STEM_PREFIX.sub("", part.strip(" \x60“”\"'。；;")).strip()
+            original_stem = _STEM_PREFIX.sub("", part.strip(" \x60“”\"'。；;")).strip()
+            stem = clean_question_stem(original_stem)
             if not 6 <= len(stem) <= 145 or _NEEDS_CONTEXT.search(stem) or _NON_TECHNICAL.search(stem):
                 continue
             is_question = stem.endswith(("？", "?")) or _STEM_CUE.search(stem)
             if not is_question and not _STEM_FRAGMENT.search(stem):
                 continue
-            explicit_topics = known_technologies(stem)
-            concepts = topics_in(stem)
+            explicit_topics = known_technologies(stem) or known_technologies(original_stem)
+            concepts = topics_in(stem) or topics_in(original_stem)
             names = explicit_topics or list(dict.fromkeys(
                 _CONCEPT_TECHNOLOGY[concept.label] for concept in concepts if concept.label in _CONCEPT_TECHNOLOGY
             ))
@@ -245,10 +249,10 @@ def extract_community_questions(page: Page, tags: tuple[str, ...]) -> list[Commu
                 ):
                     continue
                 question = stem.rstrip("。!！?？")
-                if not explicit_topics and topic == "LLM":
-                    question = f"大模型中，{question}"
-                elif not explicit_topics:
-                    question = f"{topic} 中，{question}"
+                if not known_technologies(stem):
+                    question_topic = explicit_topics[0] if explicit_topics else topic
+                    question_topic = "大模型" if question_topic == "LLM" else question_topic
+                    question = f"{question_topic} 中，{question}"
                 question += "？" if is_question else "是什么？"
                 key = compact(question)
                 if key not in seen:
@@ -289,7 +293,7 @@ class TechnicalDiscovery(Discovery):
 
 
 async def collect_technical_communities(
-    sources: CommunitySources, bank: QuestionBank, tags: tuple[str, ...], *,
+    sources: CommunitySources, bank: QuestionBank, tags: tuple[str, ...], *, ai: DashScopeClient | None = None,
     limit: int, recheck: bool, on_progress: Callable[[list[SourceCoverage]], None],
 ) -> list[SourceCoverage]:
     key_material = "technical-community-v1\n" + "\n".join(tag.casefold() for tag in tags)
@@ -313,6 +317,8 @@ async def collect_technical_communities(
             entry.pending = pending.get(entry.name, 0)
         return [entry for entry in discovery.coverage.values() if entry.indexes or entry.discovered or entry.note or entry.pending]
 
+    model_slots = asyncio.Semaphore(3)
+
     async def collect(candidate: Candidate) -> None:
         report = discovery.coverage[candidate.platform]
         try:
@@ -327,6 +333,28 @@ async def collect_technical_communities(
         report.read += 1
         report.fallback_read += int(page.fallback_read)
         questions = extract_community_questions(page, tags)
+        question_topics = tuple(dict.fromkeys(
+            topic for question in questions if (topic := topic_by_tag(question.topic)) is not None
+        ))
+        has_rewrite_model = ai is not None and ai.api_key.strip() not in ("", "your_dashscope_api_key_here")
+        if questions and question_topics and not has_rewrite_model:
+            report.failed += 1
+            report.note = report.note or "配置百炼 API Key 后才能改写社区题，来源已安排重试。"
+            bank.mark_collected(filter_key, candidate.url, retry=True)
+            on_progress(reports())
+            return
+        if has_rewrite_model and questions and question_topics:
+            material = "\n".join(question.text for question in questions[:20])
+            curated_page = Page(page.source, material, page.scope, page.fallback_read)
+            try:
+                async with model_slots:
+                    questions = await curate(ai, curated_page, question_topics)
+            except ModelError:
+                report.failed += 1
+                report.note = report.note or "技术题改写失败，已安排下次处理。"
+                bank.mark_collected(filter_key, candidate.url, retry=True)
+                on_progress(reports())
+                return
         report.matched += bool(questions)
         report.inserted += bank.save(
             page.source, "imported" if questions else "filtered", questions, filter_key, category="technical",

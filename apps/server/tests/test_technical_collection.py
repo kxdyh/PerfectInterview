@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,6 +47,83 @@ class TechnicalCollectionTests(unittest.IsolatedAsyncioTestCase):
             ("MySQL", "MySQL 的索引为什么采用 B+ 树？"),
         ])
 
+    def test_community_questions_remove_interview_narration_before_classifying_them(self):
+        article = SourceArticle("https://juejin.cn/post/123", "LangGraph 面试题整理", "掘金")
+        page = Page(article, "面试官没再往下问，转去问 LangGraph 的 StateGraph 怎么定义状态？")
+
+        questions = extract_community_questions(page, ("LangGraph",))
+
+        self.assertEqual([item.text for item in questions], ["LangGraph 的 StateGraph 怎么定义状态？"])
+
+    async def test_community_collection_rewrites_extracted_questions_with_the_model(self):
+        sources = AsyncMock()
+        sources.stopped = {}
+        candidate = community_candidate("https://segmentfault.com/a/456", title="LangGraph 面试题整理")
+        source = SourceArticle(candidate.url, candidate.title, candidate.platform)
+        sources.read_technical.return_value = Page(
+            source, "面试官没再往下问，转去问 LangGraph 的 StateGraph 怎么定义状态？"
+        )
+        ai = AsyncMock()
+        ai.api_key = "test-key"
+        ai.chat.return_value = (
+            '{"questions":[{"text":"LangGraph 的 StateGraph 如何管理共享状态？",'
+            '"topic":"LangGraph","difficulty":"basic"}]}'
+        )
+
+        async def discover(discovery):
+            discovery.push([candidate])
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(TechnicalDiscovery, "discover", discover):
+            bank = QuestionBank(Path(directory) / "questions.sqlite3")
+            bank.initialize()
+
+            await collect_technical_communities(
+                sources, bank, ("LangGraph",), ai=ai, limit=1, recheck=False, on_progress=lambda _: None,
+            )
+
+            result = bank.browse(keyword="StateGraph", domain=None, difficulty=None, page=1, page_size=5, category="technical")
+
+        self.assertEqual([item["text"] for item in result["items"]], ["LangGraph 的 StateGraph 如何管理共享状态？"])
+        submitted_material = ai.chat.call_args.args[0][1]["content"]
+        self.assertIn("LangGraph 的 StateGraph 怎么定义状态？", submitted_material)
+        self.assertNotIn("面试官没再往下问", submitted_material)
+
+    async def test_community_collection_retries_without_saving_when_rewrite_model_is_missing(self):
+        sources = AsyncMock()
+        sources.stopped = {}
+        candidate = community_candidate("https://segmentfault.com/a/457", title="LangGraph 面试题整理")
+        source = SourceArticle(candidate.url, candidate.title, candidate.platform)
+        sources.read_technical.return_value = Page(
+            source, "面试官没再往下问，转去问 LangGraph 的 StateGraph 怎么定义状态？"
+        )
+
+        async def discover(discovery):
+            discovery.push([candidate])
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(TechnicalDiscovery, "discover", discover):
+            bank = QuestionBank(Path(directory) / "questions.sqlite3")
+            bank.initialize()
+
+            reports = await collect_technical_communities(
+                sources, bank, ("LangGraph",), limit=1, recheck=False, on_progress=lambda _: None,
+            )
+
+            result = bank.browse(
+                keyword="", domain=None, difficulty=None, page=1, page_size=5, category="technical",
+            )
+
+        self.assertEqual(result["items"], [])
+        self.assertEqual(sum(entry.pending for entry in reports), 1)
+        self.assertTrue(any("配置百炼 API Key" in entry.note for entry in reports))
+
+    def test_cleaned_question_keeps_technology_context_lost_with_the_interview_narration(self):
+        article = SourceArticle("https://juejin.cn/post/789", "RAG 面试题整理", "掘金")
+        page = Page(article, "RAG 中，面试官会问：”向量检索和关键词检索有什么区别？")
+
+        questions = extract_community_questions(page, ("RAG",))
+
+        self.assertEqual([item.text for item in questions], ["RAG 中，向量检索和关键词检索有什么区别？"])
+
     async def test_community_queue_reuses_articles_and_resumes_without_duplicates(self):
         sources = AsyncMock()
         sources.stopped = {}
@@ -61,6 +139,18 @@ class TechnicalCollectionTests(unittest.IsolatedAsyncioTestCase):
             return Page(source, stem)
 
         sources.read_technical.side_effect = read
+        ai = AsyncMock()
+        ai.api_key = "test-key"
+
+        async def rewrite(messages, **kwargs):
+            material = json.loads(messages[1]["content"])["material"]
+            if "持久化" in material:
+                text = "Redis 的 RDB 与 AOF 在数据恢复上有什么区别？"
+            else:
+                text = "Redis 事务里的多条命令如何依次执行？"
+            return json.dumps({"questions": [{"text": text, "topic": "Redis", "difficulty": "basic"}]})
+
+        ai.chat.side_effect = rewrite
         with tempfile.TemporaryDirectory() as directory, patch.object(TechnicalDiscovery, "discover", discover):
             bank = QuestionBank(Path(directory) / "questions.sqlite3")
             bank.initialize()
@@ -68,7 +158,7 @@ class TechnicalCollectionTests(unittest.IsolatedAsyncioTestCase):
 
             for limit, expected in ((1, 1), (1, 2), (8, 2)):
                 reports = await collect_technical_communities(
-                    sources, bank, ("Redis",), limit=limit, recheck=False, on_progress=lambda _: None,
+                    sources, bank, ("Redis",), ai=ai, limit=limit, recheck=False, on_progress=lambda _: None,
                 )
                 self.assertEqual(bank.stats()["questionCounts"], {"interview": 1, "technical": expected})
                 self.assertEqual(sum(entry.pending for entry in reports), 2 - expected)

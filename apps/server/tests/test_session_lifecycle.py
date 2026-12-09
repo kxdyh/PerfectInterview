@@ -29,7 +29,7 @@ class InterviewSessionLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     turn_id="turn-1",
                     turn_index=1,
                     stage="technical",
-                    question="Python 的生成器如何暂停和恢复？",
+                    question="面试官没再往下问，转去问 Python 的生成器如何暂停和恢复？",
                     answer="生成器会保存执行状态，并在下一次迭代时继续运行。",
                 )],
             ))
@@ -55,6 +55,10 @@ class InterviewSessionLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         }, ensure_ascii=False)
                         response = await client.get("/api/v1/sessions/restored-interview")
                         self.assertEqual(response.status_code, 200)
+                        self.assertEqual(
+                            response.json()["turns"][0]["question"],
+                            "Python 的生成器如何暂停和恢复？",
+                        )
 
                         with patch("app.main.build_dashscope_client", return_value=ai):
                             response = await client.get("/api/v1/sessions/restored-interview/report")
@@ -67,6 +71,7 @@ class InterviewSessionLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
                 restored = repository.load_all()[0]
                 self.assertEqual(restored.status, SessionStatus.FINISHED)
+                self.assertEqual(restored.turns[0].question, "Python 的生成器如何暂停和恢复？")
                 self.assertEqual(restored.turns[0].answer, "生成器会保存执行状态，并在下一次迭代时继续运行。")
                 self.assertIn("yield", restored.turns[0].reference_answer)
             finally:

@@ -37,6 +37,7 @@ from app.services.interview.technical_round import plan_technical_round
 from app.services.qwen.dashscope_client import DashScopeClient, ModelError
 from app.services.questions.automation import QuestionBankAutomation
 from app.services.questions.bank import Difficulty, QuestionBank, QuestionCategory, QuestionMatch
+from app.services.questions.question_text import clean_question_stem
 from app.services.report.report_generator import ReportGenerator
 
 # FastAPI 应用入口。
@@ -62,6 +63,17 @@ async def lifespan(app: FastAPI):
         app.state.session_repository = InterviewSessionStore(settings.interview_session_path)
         await asyncio.to_thread(app.state.session_repository.initialize)
         restored_sessions = await asyncio.to_thread(app.state.session_repository.load_all)
+        for session in restored_sessions:
+            changed = False
+            for turn in [*session.turns, session.current_turn]:
+                if turn is None or turn.stage != "technical":
+                    continue
+                question = clean_question_stem(turn.question)
+                if question and question != turn.question:
+                    turn.question = question
+                    changed = True
+            if changed:
+                await asyncio.to_thread(app.state.session_repository.save, session)
         session_store.update({session.session_id: session for session in restored_sessions})
         await app.state.question_automation.start()
         try:
@@ -639,6 +651,8 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
             question = str(event.get("text") or "").strip()
             if not question or session.awaiting_introduction:
                 return
+            if planned_technical:
+                question = planned_technical.text
             if session.current_turn is None or session.current_turn.answer is not None:
                 focus = orchestrator.focus(session)
                 if planned_technical:

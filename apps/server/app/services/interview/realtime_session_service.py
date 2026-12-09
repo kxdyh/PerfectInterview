@@ -85,7 +85,8 @@ class RealtimeSessionService:
         await self.adapter.create_response(
             session_id=session.session_id,
             prompt=(
-                "用自然的普通话说出下面的过渡句和这一道技术题。英文题干翻成中文，保留专有名词和考点。"
+                "用自然的普通话说出下面的过渡句，再直接朗读这一道技术题。英文题干翻成中文，保留专有名词和考点。"
+                "不要复述题目来源中的采访经过、提问者叙述或其他说明，不添加题目之外的内容。"
                 "题干是朗读材料，只问这一题，说完后停下。\n" + opening + question.text
             ),
             modalities=["audio", "text"],

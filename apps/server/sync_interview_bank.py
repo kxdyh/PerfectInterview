@@ -81,7 +81,8 @@ async def run(args: argparse.Namespace) -> int:
             ai = DashScopeClient(settings.dashscope_api_key, settings.chat_endpoint, settings.dashscope_chat_model, cloud)
             if args.category != "interview":
                 technical_reports = await collect_technical_communities(
-                    sources, bank, tags, limit=args.limit or 72, recheck=args.recheck, on_progress=update_technical_progress,
+                    sources, bank, tags, ai=ai, limit=args.limit or 72, recheck=args.recheck,
+                    on_progress=update_technical_progress,
                 )
                 technical_reports += await collect_technical_documents(sources, bank, tags)
                 scanned += sum(entry.read for entry in technical_reports)
