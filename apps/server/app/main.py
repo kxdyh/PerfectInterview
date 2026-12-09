@@ -32,6 +32,7 @@ from app.services.interview.conversation import classify_submission, conversatio
 from app.services.interview.dashscope_realtime_adapter import DashScopeRealtimeAdapter, RealtimeError
 from app.services.interview.interview_orchestrator import InterviewOrchestrator
 from app.services.interview.realtime_session_service import RealtimeSessionService
+from app.services.interview.session_store import InterviewSessionStore
 from app.services.interview.technical_round import plan_technical_round
 from app.services.qwen.dashscope_client import DashScopeClient, ModelError
 from app.services.questions.automation import QuestionBankAutomation
@@ -42,7 +43,7 @@ from app.services.report.report_generator import ReportGenerator
 # 你可以把这个文件理解成“后端总装配台”：
 # - 在这里注册 REST / WebSocket 路由
 # - 在这里把各种 service 组装起来
-# - 在这里维护当前 Demo 版的内存态会话
+# - 在内存中维护当前会话，并同步持久化到本地 SQLite
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(timeout=40, limits=httpx.Limits(max_keepalive_connections=12)) as http:
@@ -58,6 +59,10 @@ async def lifespan(app: FastAPI):
             PROJECT_ROOT / "apps" / "server" / "sync_interview_bank.py",
             PROJECT_ROOT,
         )
+        app.state.session_repository = InterviewSessionStore(settings.interview_session_path)
+        await asyncio.to_thread(app.state.session_repository.initialize)
+        restored_sessions = await asyncio.to_thread(app.state.session_repository.load_all)
+        session_store.update({session.session_id: session for session in restored_sessions})
         await app.state.question_automation.start()
         try:
             yield
@@ -93,6 +98,12 @@ app.add_middleware(
 session_store: dict[str, InterviewSessionSnapshot] = {}
 active_rooms: set[str] = set()
 pending_evaluations: dict[str, set[asyncio.Task[None]]] = {}
+
+
+def persist_session(session: InterviewSessionSnapshot) -> None:
+    repository = getattr(app.state, "session_repository", None)
+    if repository is not None:
+        repository.save(session)
 
 
 class QuestionBankTagRequest(BaseModel):
@@ -311,13 +322,14 @@ async def create_session(payload: CreateSessionRequest) -> dict[str, Any]:
         job_profile=payload.job_profile,
     )
     session_store[snapshot.session_id] = snapshot
+    persist_session(snapshot)
     return {"sessionId": snapshot.session_id, "status": snapshot.status.value}
 
 
 @app.get("/api/v1/sessions")
 async def list_sessions() -> dict[str, list[dict[str, Any]]]:
     """
-    列出当前 Demo 内存中的所有会话。
+    列出当前可用的所有会话。
     """
 
     return {
@@ -359,6 +371,14 @@ async def get_session_report(session_id: str) -> dict[str, Any]:
         await asyncio.wait(tasks, timeout=40)
     report_generator = ReportGenerator(build_dashscope_client(), settings.dashscope_evaluation_model)
     report = await report_generator.generate(session.model_copy(deep=True))
+    reference_answers = {item.turn_id: item.reference_answer for item in report.question_reviews}
+    changed = False
+    for turn in session.turns:
+        if not turn.reference_answer and reference_answers.get(turn.turn_id):
+            turn.reference_answer = reference_answers[turn.turn_id]
+            changed = True
+    if changed:
+        persist_session(session)
     return report.model_dump(mode="json")
 
 
@@ -368,6 +388,7 @@ async def finish_session(session_id: str) -> dict[str, str]:
     if session is None:
         raise HTTPException(status_code=404, detail="找不到这一场面试。")
     session.status = SessionStatus.FINISHED
+    persist_session(session)
     return {"sessionId": session_id, "status": session.status.value}
 
 
@@ -401,6 +422,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
         return
 
     session = session_store.setdefault(session_id, InterviewSessionSnapshot(session_id=session_id))
+    persist_session(session)
     if session.status == SessionStatus.FINISHED:
         await websocket.send_json({
             "type": "provider.error", "sessionId": session_id, "message": "本场面试已结束，请打开复盘。",
@@ -426,6 +448,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
         if not session.project_turns:
             if session.technical_questions is None:
                 session.technical_questions = await plan_technical_round(session, bank, dashscope_client)
+                persist_session(session)
             if session.status == SessionStatus.FINISHED:
                 return
             next_index = len(session.turns)
@@ -455,6 +478,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
             return
         turn.score_card = score
         turn.feedback = feedback
+        persist_session(session)
         emit({
             "type": "score.updated", "sessionId": session_id, "turnId": turn.turn_id,
             "scoreCard": {
@@ -507,6 +531,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
                 transcript["intent"] = intent
                 if intent is None:
                     introduction.answer = answer
+                    persist_session(session)
                 outgoing.put_nowait(transcript)
                 if intent is None:
                     try:
@@ -534,6 +559,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
             if intent:
                 exchange = InterviewExchange(intent=intent, candidate=answer)
                 turn.exchanges.append(exchange)
+                persist_session(session)
                 spoken_text = ""
                 try:
                     await realtime_service.reply_to_exchange(session, turn, exchange, decision.focus)
@@ -549,6 +575,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
                 turn.audio_metrics.characters_per_minute = round(units * 60 / turn.audio_metrics.voiced_seconds)
             session.last_processed_transcript = turn.answer
 
+            persist_session(session)
             start_evaluation(turn)
             follow_up_timing = (turn.turn_id, submitted, transcribed, perf_counter())
             try:
@@ -676,6 +703,11 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
                     "commitToFirstAudioMs": round((now - submitted) * 1000),
                 },
             })
+        if event_type in {
+            "session.connected", "introduction.skipped", "interviewer.introduction", "interviewer.question",
+            "interviewer.replied", "score.updated", "turn.feedback.generated",
+        }:
+            persist_session(session)
         outgoing.put_nowait(event)
 
     def emit_error(message: str) -> None:
@@ -740,6 +772,7 @@ async def interview_room(websocket: WebSocket, session_id: str) -> None:
         await realtime_service.start_realtime_interview(session)
         if session.awaiting_introduction:
             session.introduction = session.introduction or SelfIntroduction()
+            persist_session(session)
             await realtime_service.start_introduction(session_id, session.introduction.prompt)
         elif session.current_turn and session.current_turn.answer:
             await send_next_question(session.current_turn.answer)

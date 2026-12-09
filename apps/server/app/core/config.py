@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     dashscope_realtime_model: str = "qwen-audio-3.1-realtime-plus"
     dashscope_realtime_voice: str = ""
     interview_bank_path: Path = PROJECT_ROOT / "data" / "interview-bank.sqlite3"
+    interview_session_path: Path = PROJECT_ROOT / "data" / "interview-sessions.sqlite3"
 
     @property
     def dashscope_host(self) -> str:

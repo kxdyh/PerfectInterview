@@ -257,6 +257,10 @@ a.bank-source { color: var(--accent); text-decoration: underline; text-underline
 .recap-entry { border-top: 1px solid var(--border); margin-top: 11px; padding-top: 11px; font-size: .87rem; }
 .recap-entry summary { cursor: pointer; font-weight: 680; }
 .recap-entry > p { margin-top: 7px; }
+.recap-answer { white-space: pre-wrap; }
+.recap-answer strong, .recap-reference strong { display: block; margin-bottom: 4px; }
+.recap-reference { margin-top: 10px; border-left: 2px solid var(--accent); padding: 2px 0 2px 10px; }
+.recap-reference p { margin: 0; white-space: pre-wrap; color: var(--muted); }
 .recap-entry .evidence { margin-bottom: 3px; }
 .community-source { color: var(--muted); font-size: .8rem; }
 .community-source a { color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }

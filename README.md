@@ -22,7 +22,7 @@
 
 也可以在项目目录运行 `docker compose up -d --build --wait`，然后打开 [面试页面](http://127.0.0.1:3003/web/)。可在 `.env` 中调整 `PERFECTINTERVIEW_DOCKER_PORT` 和采集时区 `PERFECTINTERVIEW_TIMEZONE`。
 
-运行 `docker compose down` 可停止服务。SQLite 题库保存在 `interview-data` 数据卷中，下次启动会继续使用。
+运行 `docker compose down` 可停止服务。SQLite 题库和面试记录保存在 `interview-data` 数据卷中，容器重建或项目升级后仍会保留。备份或迁移时应一起保留该数据卷。
 
 使用 Docker 版上传旧版 `.doc` 简历前，请先另存为 `.docx` 或 PDF。
 
@@ -36,6 +36,8 @@
 - 单独运行 `python apps/server/sync_interview_bank.py --category technical` 可采集八股。每次最多回访 72 个社区候选页面，未处理的来源留到下次，`--limit` 可调整回访上限。
 
 两类采集均只入库题文与来源信息。题库页面可按题型、领域和难度筛选。
+
+面试记录默认写入 `data/interview-sessions.sqlite3`，每次创建会话、提交回答、评分或结束面试时更新。服务重启后会自动恢复已保存的会话。设置 `INTERVIEW_SESSION_PATH` 可调整数据库位置。
 
 站点专用解析未提取到可用片段时，采集器会用 Trafilatura 补读同一份 HTML。文章仍需通过发布日期、标签和面经相关性筛选。
 

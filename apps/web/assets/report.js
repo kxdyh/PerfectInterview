@@ -3,19 +3,33 @@ import { $, currentSession, list, quotes, request, scoreBars, sessionAPI, status
 const id = currentSession(true);
 const note = $("report-status");
 
-function showTurns(turns, introduction) {
+function showTurns(turns, introduction, questionReviews = []) {
   const listElement = $("recap");
-  const reviewed = turns.filter((turn) => turn.answer || turn.community_source || turn.exchanges?.some((event) => event.intent === "probe"));
+  const reviews = new Map(questionReviews.map((review) => [review.turn_id, review.reference_answer]));
+  const reviewed = turns;
   listElement.replaceChildren(...reviewed.map((turn) => {
     const details = document.createElement("details");
     details.className = "recap-entry";
     const title = document.createElement("summary");
     const stage = turn.stage === "technical" ? "技术面试" : "项目追问";
-    title.textContent = stage + " · 第 " + turn.turn_index + " 题　" + turn.question;
+    const latestFollowUp = [...(turn.exchanges || [])].reverse().find((event) => event.intent === "probe" && event.interviewer);
+    title.textContent = stage + " · 第 " + turn.turn_index + " 题　" + (latestFollowUp?.interviewer || turn.question);
     const reply = document.createElement("p");
+    reply.className = "recap-answer";
+    const answerLabel = document.createElement("strong");
+    answerLabel.textContent = "你的回答";
     const parts = (turn.exchanges || []).filter((event) => event.intent === "probe");
-    reply.textContent = turn.answer || parts.map(({ candidate }) => candidate).join("\n") || "尚未作答。";
+    reply.append(answerLabel, document.createTextNode("\n" + (turn.answer || parts.map(({ candidate }) => candidate).join("\n") || "尚未作答。")));
     details.append(title, reply);
+    const reference = document.createElement("div");
+    reference.className = "recap-reference";
+    const referenceLabel = document.createElement("strong");
+    referenceLabel.textContent = "参考回答";
+    const referenceText = document.createElement("p");
+    referenceText.textContent = reviews.get(turn.turn_id) || turn.reference_answer || turn.feedback?.improved_answer_example
+      || "暂未生成参考回答，请点击「重新生成复盘」。";
+    reference.append(referenceLabel, referenceText);
+    details.append(reference);
     if (parts.length && !turn.answer) {
       const pending = document.createElement("p");
       pending.className = "quiet";
@@ -77,6 +91,7 @@ async function loadReport() {
     $("report-role").textContent = initial.job_profile?.title || "模拟面试";
     const data = await request(path + "/report");
     const session = await request(path);
+    const reviews = new Map((data.question_reviews || []).map((review) => [review.turn_id, review.reference_answer]));
     $("overall-score").textContent = data.overall_score ?? "—";
     $("report-count").textContent = "已回答 " + data.answered_count + " 题，其中 " + data.assessed_count + " 题已完成评估。";
     scoreBars($("report-scores"), data.score_breakdown);
@@ -85,10 +100,12 @@ async function loadReport() {
     list($("weaknesses"), [...new Set([...(data.weaknesses || []), ...(data.follow_up_suggestions || [])])], "暂无需要复练的记录。");
     $("report-example").textContent = data.improved_answer_example || "";
     $("example-section").hidden = !data.improved_answer_example;
-    showTurns(session.turns || [], session.introduction);
+    showTurns(session.turns || [], session.introduction, data.question_reviews || []);
     $("report-content").hidden = false;
     status(note);
-    if (data.assessed_count < data.answered_count) {
+    const missingReferenceAnswer = (session.turns || []).some((turn) =>
+      !(reviews.get(turn.turn_id) || turn.reference_answer || turn.feedback?.improved_answer_example));
+    if (data.assessed_count < data.answered_count || missingReferenceAnswer) {
       $("retry-report").hidden = false;
     }
   } catch (error) {

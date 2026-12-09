@@ -11,6 +11,7 @@ services:
       APP_HOST: 0.0.0.0
       APP_PORT: "3001"
       INTERVIEW_BANK_PATH: /app/data/interview-bank.sqlite3
+      INTERVIEW_SESSION_PATH: /app/data/interview-sessions.sqlite3
       TZ: "${PERFECTINTERVIEW_TIMEZONE:-Asia/Singapore}"
     ports:
       - "127.0.0.1:${PERFECTINTERVIEW_DOCKER_PORT:-3003}:3001"

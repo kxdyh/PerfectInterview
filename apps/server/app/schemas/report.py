@@ -18,6 +18,11 @@ class TurnFeedback(BaseModel):
     improved_answer_example: str
 
 
+class QuestionReview(BaseModel):
+    turn_id: str
+    reference_answer: str = ""
+
+
 class SessionReport(BaseModel):
     report_id: str
     session_id: str
@@ -30,3 +35,4 @@ class SessionReport(BaseModel):
     follow_up_suggestions: list[str] = Field(default_factory=list)
     improved_answer_example: str
     next_training_plan: list[str] = Field(default_factory=list)
+    question_reviews: list[QuestionReview] = Field(default_factory=list)

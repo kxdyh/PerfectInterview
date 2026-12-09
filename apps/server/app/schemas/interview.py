@@ -165,6 +165,7 @@ class InterviewTurn(BaseModel):
     follow_up_reason: str | None = None
     score_card: ScoreCard | None = None
     feedback: TurnFeedback | None = None
+    reference_answer: str | None = None
     focus: str | None = None
     audio_metrics: AnswerAudioMetrics | None = None
     community_source: CommunityQuestionSource | None = None
@@ -192,10 +193,7 @@ class SelfIntroduction(BaseModel):
 
 class InterviewSessionSnapshot(BaseModel):
     """
-    整场会话在内存中的快照。
-
-    目前还是 Demo 阶段，所以先保存在内存字典里。
-    后面如果接 PostgreSQL / Redis，可以把这个对象映射到持久层。
+    整场面试的会话快照，运行时保存在内存中并同步写入本地 SQLite。
     """
 
     session_id: str
