@@ -64,6 +64,18 @@ class IntroductionAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event["audioMetrics"]["duration_seconds"] for event in commits], [120])
         self.assertEqual(finals, ["片段 1\n片段 2\n片段 3\n片段 4\n片段 5"])
 
+    async def test_two_minute_technical_answer_uses_the_same_transcription_segments(self):
+        self.runtime.response_purpose = "question"
+        await self.record(120)
+
+        await self.submit()
+
+        self.assertEqual(self.segment_lengths, [28, 28, 28, 28, 8])
+        commits = [event for event in self.events if event["type"] == "answer.committed"]
+        finals = [event["text"] for event in self.events if event["type"] == "transcript.final"]
+        self.assertEqual([event["audioMetrics"]["duration_seconds"] for event in commits], [120])
+        self.assertEqual(finals, ["片段 1\n片段 2\n片段 3\n片段 4\n片段 5"])
+
     async def test_submit_at_segment_boundary_uses_transcript_without_empty_commit(self):
         await self.record(28)
         await self.submit()
