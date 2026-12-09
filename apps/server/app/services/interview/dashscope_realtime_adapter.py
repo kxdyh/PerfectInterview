@@ -15,9 +15,9 @@ from app.services.interview.audio_meter import AudioMeter, SAMPLES_PER_SECOND
 
 ResponsePurpose = Literal["introduction", "question", "exchange"]
 MIN_AUDIO_BYTES = SAMPLES_PER_SECOND * 2 // 10
-# Qwen-Audio 的单段上限为 30 秒，留出余量并优先在自然停顿处切段。
-INTRODUCTION_SEGMENT_BYTES = SAMPLES_PER_SECOND * 2 * 28
-INTRODUCTION_PAUSE_BYTES = SAMPLES_PER_SECOND * 2 * 25
+# Qwen-Audio 单段录音控制在 30 秒以内，较长回答按转写片段拼接。
+INPUT_AUDIO_SEGMENT_BYTES = SAMPLES_PER_SECOND * 2 * 28
+INPUT_AUDIO_PAUSE_BYTES = SAMPLES_PER_SECOND * 2 * 25
 
 
 @dataclass
@@ -35,7 +35,7 @@ class RealtimeSessionConfig:
 
 
 @dataclass
-class IntroductionCapture:
+class AudioCapture:
     buffered_bytes: int = 0
     parts: list[str] = field(default_factory=list)
     pending_segment: asyncio.Future[None] | None = None
@@ -58,7 +58,7 @@ class SessionRuntime:
     awaiting_transcript: bool = False
     transcript_item_id: str | None = None
     response_purpose: ResponsePurpose = "question"
-    introduction: IntroductionCapture | None = None
+    audio_capture: AudioCapture | None = None
 
 
 class RealtimeError(RuntimeError):
@@ -218,8 +218,8 @@ class DashScopeRealtimeAdapter:
         elif event_type == "conversation.item.input_audio_transcription.delta":
             text = str(event.get("text") or "") + str(event.get("stash") or "")
             if text:
-                if runtime.introduction:
-                    text = runtime.introduction.transcript(text)
+                if runtime.audio_capture:
+                    text = runtime.audio_capture.transcript(text)
                 self._emit(runtime, "transcript.partial", text=text, turnId=event.get("item_id"))
 
         elif event_type == "conversation.item.input_audio_transcription.completed":
@@ -246,7 +246,7 @@ class DashScopeRealtimeAdapter:
     def _receive_transcription(
         self, runtime: SessionRuntime, text: str = "", item_id: str | None = None, error: str | None = None,
     ) -> None:
-        capture = runtime.introduction
+        capture = runtime.audio_capture
         if capture is not None:
             capture.error = capture.error or error
             segment = capture.pending_segment
@@ -258,7 +258,7 @@ class DashScopeRealtimeAdapter:
                 return
             text = capture.transcript(text)
             error = capture.error
-            runtime.introduction = None
+            runtime.audio_capture = None
 
         runtime.awaiting_transcript = False
         if error:
@@ -269,29 +269,29 @@ class DashScopeRealtimeAdapter:
             self._emit(runtime, "transcript.final", turnId=item_id, text=text)
             self._set_phase(runtime, RoomPhase.THINKING if text else RoomPhase.LISTENING)
 
-    async def _wait_for_introduction_segment(self, runtime: SessionRuntime, capture: IntroductionCapture) -> bool:
+    async def _wait_for_audio_segment(self, runtime: SessionRuntime, capture: AudioCapture) -> bool:
         if capture.pending_segment is None:
             return True
         try:
             await asyncio.wait_for(capture.pending_segment, timeout=20)
             return True
         except asyncio.TimeoutError:
-            self._emit(runtime, "provider.error", message="自我介绍转写超时，请重新连接房间后重试。", retryable=True, fatal=True)
+            self._emit(runtime, "provider.error", message="语音分段转写超时，请重新连接房间后重试。", retryable=True, fatal=True)
             return False
         finally:
             capture.pending_segment = None
 
-    async def _append_introduction_audio(self, runtime: SessionRuntime, pcm: bytes) -> None:
-        capture = runtime.introduction = runtime.introduction or IntroductionCapture()
+    async def _append_input_audio(self, runtime: SessionRuntime, pcm: bytes) -> None:
+        capture = runtime.audio_capture = runtime.audio_capture or AudioCapture()
         while pcm:
-            space = INTRODUCTION_SEGMENT_BYTES - capture.buffered_bytes
+            space = INPUT_AUDIO_SEGMENT_BYTES - capture.buffered_bytes
             chunk, pcm = pcm[:space], pcm[space:]
             await self._send(runtime.socket, "input_audio_buffer.append", audio=base64.b64encode(chunk).decode("ascii"))
             capture.buffered_bytes += len(chunk)
             runtime.audio.add(chunk)
-            pause = capture.buffered_bytes >= INTRODUCTION_PAUSE_BYTES and runtime.audio.quiet_frames >= 8
-            if capture.buffered_bytes == INTRODUCTION_SEGMENT_BYTES or pause:
-                if not await self._wait_for_introduction_segment(runtime, capture):
+            pause = capture.buffered_bytes >= INPUT_AUDIO_PAUSE_BYTES and runtime.audio.quiet_frames >= 8
+            if capture.buffered_bytes == INPUT_AUDIO_SEGMENT_BYTES or pause:
+                if not await self._wait_for_audio_segment(runtime, capture):
                     return
                 capture.pending_segment = asyncio.get_running_loop().create_future()
                 capture.buffered_bytes = 0
@@ -305,14 +305,14 @@ class DashScopeRealtimeAdapter:
     async def skip_introduction(self, session_id: str) -> bool:
         runtime = self.sessions[session_id]
         await self._cancel_response(runtime)
-        capture = runtime.introduction
+        capture = runtime.audio_capture
         if capture is not None:
             if capture.buffered_bytes:
                 await self._send(runtime.socket, "input_audio_buffer.clear")
             # 等待已经提交的分段完成，避免它的转写进入第一道正式题。
-            if not await self._wait_for_introduction_segment(runtime, capture):
+            if not await self._wait_for_audio_segment(runtime, capture):
                 return False
-        runtime.introduction = None
+        runtime.audio_capture = None
         runtime.audio = AudioMeter()
         return True
 
@@ -330,13 +330,9 @@ class DashScopeRealtimeAdapter:
             if len(pcm) % 2:
                 raise RealtimeError("录音分片需要为 16 位 PCM。")
             if pcm:
-                if runtime.response_purpose == "introduction":
-                    if runtime.awaiting_transcript:
-                        return
-                    await self._append_introduction_audio(runtime, pcm)
-                else:
-                    await self._send(runtime.socket, "input_audio_buffer.append", audio=audio)
-                    runtime.audio.add(pcm)
+                if runtime.awaiting_transcript:
+                    return
+                await self._append_input_audio(runtime, pcm)
                 if runtime.response_idle.is_set():
                     self._set_phase(runtime, RoomPhase.TRANSCRIBING)
 
@@ -348,11 +344,11 @@ class DashScopeRealtimeAdapter:
                 if runtime.audio.total_bytes:
                     await self._send(runtime.socket, "input_audio_buffer.clear")
                 runtime.audio = AudioMeter()
-                runtime.introduction = None
+                runtime.audio_capture = None
                 self._set_phase(runtime, RoomPhase.LISTENING)
                 raise RealtimeError("录音太短，请重新录一遍。")
-            capture = runtime.introduction
-            if capture is not None and not await self._wait_for_introduction_segment(runtime, capture):
+            capture = runtime.audio_capture
+            if capture is not None and not await self._wait_for_audio_segment(runtime, capture):
                 return
             runtime.awaiting_transcript = True
             self._emit(runtime, "answer.committed", audioMetrics=runtime.audio.metrics().model_dump())
